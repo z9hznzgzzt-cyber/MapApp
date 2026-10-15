@@ -16,7 +16,7 @@ jobs:
       #  - "ad-hoc" para Apple Distribution com profile ad hoc
       EXPORT_METHOD: development
       SCHEME: MapApp
-      BUNDLE_ID: com.seunome.MapApp
+      BUNDLE_ID: com.pedro.MapApp
 
     steps:
       - uses: actions/checkout@v4
