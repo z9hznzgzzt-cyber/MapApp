@@ -114,14 +114,13 @@ struct Explorer: View {
     @State private var pinTitle: String?
     @State private var pinDetails: String?
     @State private var panelExpanded = false
-    @GestureState private var panelDrag: CGFloat = 0
     @FocusState private var editing: Bool
 
     var body: some View {
         GeometryReader { bounds in
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
                   pinTitle: pinTitle, recenterRequest: recenterRequest, onPick: pickOnMap)
-            .ignoresSafeArea(edges: .top)
+            .ignoresSafeArea(.container, edges: [.top, .bottom])
             .sheet(isPresented: $showsSettings) { NavigationSettings() }
             .onChange(of: speechEnabled) { enabled in
                 if !enabled { voice.reset() }
@@ -170,38 +169,21 @@ struct Explorer: View {
                     }.accessibilityLabel("Seguir minha localização")
                 }.padding(.horizontal, 16).padding(.top, 8)
             }
-            .overlay(alignment: .top) {
-                if route == nil {
-                    searchControls.padding(.horizontal, 16)
-                        .padding(.top, editing || panelExpanded || panelDrag < -8 || !results.isEmpty || place != nil
-                                 ? 68 : max(68, bounds.size.height / 2 - 26))
+            .overlay(alignment: .bottom) {
+                if let trip = route, let guide = guidance {
+                    tripFooter(trip, guide).padding(.bottom, 4)
+                } else {
+                    searchPanel(height: bounds.size.height)
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let trip = route, let guide = guidance {
-                    tripFooter(trip, guide)
-                } else {
+        }
+    }
+
+    private func searchPanel(height: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            searchControls
+            if panelExpanded || place != nil || busy || !message.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    if route == nil {
-                        Button {
-                            withAnimation { panelExpanded.toggle() }
-                        } label: {
-                            Capsule().fill(.secondary).frame(width: 40, height: 5)
-                                .frame(maxWidth: .infinity, minHeight: 28)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(panelExpanded ? "Recolher painel" : "Expandir painel")
-                        .highPriorityGesture(DragGesture(minimumDistance: 6)
-                            .updating($panelDrag) { value, state, _ in state = value.translation.height }
-                            .onEnded { value in
-                                withAnimation {
-                                    if abs(value.predictedEndTranslation.height) > 24 {
-                                        panelExpanded = value.predictedEndTranslation.height < 0
-                                    }
-                                }
-                            })
-                    }
                     if route == nil && query.isEmpty && place == nil,
                        let entry = recent.first(where: { $0.id == activeDestination }) {
                         Button("Retomar viagem para " + entry.name) {
@@ -209,25 +191,28 @@ struct Explorer: View {
                             clearPinAddress()
                             let destination = entry.item
                             place = destination
+                            panelExpanded = false
+                            editing = false
                             restore(destination)
                             if route == nil && network.online == true { navigate(to: destination) }
                         }
                     }
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message).font(.footnote) }
-                    if let place {
+                    if let place, !panelExpanded {
                         Text(pinTitle ?? place.name ?? "Local selecionado").font(.headline)
                         Text(pinDetails ?? place.placemark.title ?? String(format: "%.5f, %.5f",
                             place.placemark.coordinate.latitude, place.placemark.coordinate.longitude))
                             .font(.subheadline)
                         Button("Ir") { navigate(to: place) }
                             .buttonStyle(.borderedProminent).disabled(busy)
-                    } else if !results.isEmpty {
+                    } else if panelExpanded && !query.isEmpty && !results.isEmpty {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 12) {
                                 ForEach(results.indices, id: \.self) { index in
                                     let item = results[index]
                                     Button {
+                                        panelExpanded = false
                                         place = item
                                         results = []
                                         editing = false
@@ -236,9 +221,9 @@ struct Explorer: View {
                                     }
                                 }
                             }
-                        }.frame(maxHeight: panelExpanded ? bounds.size.height * 0.4 : 160)
+                        }.frame(maxHeight: max(80, height * 0.36))
                     }
-                    if route == nil && query.isEmpty && (panelExpanded || panelDrag < -8) {
+                    if query.isEmpty && panelExpanded {
                         Text("Histórico").font(.headline)
                         if recent.isEmpty {
                             Text("Nenhum destino no histórico.").foregroundStyle(.secondary)
@@ -261,14 +246,17 @@ struct Explorer: View {
                             }
                             .listStyle(.plain)
                             .scrollContentBackground(.hidden)
-                            .frame(height: max(44, min(bounds.size.height * 0.40,
-                                (panelExpanded ? bounds.size.height * 0.40 : 0) - panelDrag)))
+                            .frame(height: min(CGFloat(recent.count) * 50, max(80, height * 0.36)))
                         }
                     }
-                }.padding(.horizontal).padding(.bottom, 8).mapGlass(RoundedRectangle(cornerRadius: 24))
-                    .padding(.horizontal, 12)
-                }
+                }.padding(.horizontal, 14).padding(.bottom, 10)
             }
+        }
+        .padding(6)
+        .mapGlass(RoundedRectangle(cornerRadius: 30))
+        .padding(.horizontal, 12).padding(.bottom, 4)
+        .onChange(of: editing) { focused in
+            if focused { panelExpanded = true }
         }
     }
 
@@ -285,9 +273,19 @@ struct Explorer: View {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                     }.accessibilityLabel("Limpar pesquisa")
                 }
-            }.padding(.horizontal, 16).frame(minHeight: 52).mapGlass(Capsule())
+            }.padding(.horizontal, 16).frame(minHeight: 48)
+            if panelExpanded {
+                Button {
+                    editing = false
+                    panelExpanded = false
+                    query = ""
+                    lookup()
+                } label: {
+                    Image(systemName: "chevron.down").frame(width: 44, height: 44)
+                }.accessibilityLabel("Fechar busca")
+            }
             Button { editing = false; showsSettings = true } label: {
-                Image(systemName: "gearshape").frame(width: 52, height: 52).mapGlass(Circle())
+                Image(systemName: "gearshape").frame(width: 48, height: 48)
             }.accessibilityLabel("Configurações")
         }.font(.title3)
     }
@@ -332,6 +330,7 @@ struct Explorer: View {
 
     private func pickOnMap(_ point: CLLocationCoordinate2D, _ feature: MKMapFeatureAnnotation?) {
         guard route == nil else { return }
+        panelExpanded = false
         generation += 1
         let ticket = generation
         search?.cancel()
