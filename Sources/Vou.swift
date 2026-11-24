@@ -337,17 +337,18 @@ struct Explorer: View {
         navigate(to: item)
     }
 
-    private func restore(_ item: MKMapItem) {
+    private func restore(_ item: MKMapItem, offline: Bool = false) {
+        let unavailable = offline || network.online == false ? "Não é possível criar rotas sem internet" : "Não foi possível retomar a rota salva."
         guard let cached = TripRoute.cached(for: item),
               (0...30).contains(fix.horizontalAccuracy),
               abs(fix.timestamp.timeIntervalSinceNow) < 30 else {
-            message = "Não foi possível traçar uma rota offline até o destino."
+            message = unavailable
             return
         }
         var guide = Guidance(route: cached)
         guide.update(fix, restoring: true)
         guard !guide.offRoute else {
-            message = "Não há um caminho salvo da sua localização até o destino."
+            message = unavailable
             return
         }
         activeDestination = cached.destination.id
@@ -384,7 +385,7 @@ struct Explorer: View {
     private func navigate(to item: MKMapItem) {
         let replacingRoute = route != nil
         if network.online == false {
-            if !replacingRoute { restore(item) }
+            if !replacingRoute { restore(item, offline: true) }
             return
         }
         let request = MKDirections.Request()
@@ -402,7 +403,7 @@ struct Explorer: View {
             busy = false
             guard let replacement = response?.routes.first else {
                 if !replacingRoute && (network.online == false || (error as? URLError)?.code == .notConnectedToInternet) {
-                    restore(item)
+                    restore(item, offline: true)
                     return
                 }
                 message = replacingRoute ? "Falha ao recalcular. Tentaremos novamente." : "Não foi possível traçar uma rota de carro até esse lugar."
