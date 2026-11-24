@@ -89,6 +89,9 @@ struct Explorer: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("activeDestination.v1") private var activeDestination = ""
     @State private var attemptedRefresh = false
+    @State private var showsSettings = false
+    @State private var recenterRequest = 0
+    @AppStorage("speechEnabled") private var speechEnabled = true
     @StateObject private var voice = NavigationVoice()
     @StateObject private var network = Connection()
     @AppStorage("recentDestinations.v1") private var recentData = Data()
@@ -117,8 +120,18 @@ struct Explorer: View {
     var body: some View {
         GeometryReader { bounds in
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
-                  pinTitle: pinTitle, onPick: pickOnMap)
+                  pinTitle: pinTitle, recenterRequest: recenterRequest, onPick: pickOnMap)
             .ignoresSafeArea(edges: .top)
+            .overlay(alignment: .bottomTrailing) {
+                Button { recenterRequest += 1 } label: {
+                    Image(systemName: "location.fill").frame(width: 46, height: 46)
+                        .background(.regularMaterial, in: Circle())
+                }.accessibilityLabel("Seguir minha localização").padding(12)
+            }
+            .sheet(isPresented: $showsSettings) { NavigationSettings() }
+            .onChange(of: speechEnabled) { enabled in
+                if !enabled { voice.reset() }
+            }
             .task(id: phase == .active && network.online == true) {
                 if phase == .active && network.online == true && !attemptedRefresh && activeDestination.isEmpty {
                     attemptedRefresh = true
@@ -177,6 +190,12 @@ struct Explorer: View {
                     }
                     if route == nil {
                         HStack(spacing: 4) {
+                            Button {
+                                editing = false
+                                showsSettings = true
+                            } label: {
+                                Image(systemName: "gearshape").frame(width: 44, height: 44)
+                            }.accessibilityLabel("Configurações")
                             TextField("Buscar um lugar", text: Binding(get: { query }, set: {
                                 query = $0
                                 lookup()
@@ -553,14 +572,24 @@ struct Satellite: UIViewRepresentable {
     let route: TripRoute?
 
     let pinTitle: String?
+    let recenterRequest: Int
     let onPick: (CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void
 
-    final class Coordinator: NSObject, MKMapViewDelegate {
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         var onPick: ((CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void)?
         var pin: MKPointAnnotation?
         var place: MKMapItem?
         var route: TripRoute?
         var lastCenter: CLLocation?
+        var following = true
+        var lastRequest = 0
+
+        @objc func dragged(_ gesture: UIPanGestureRecognizer) {
+            if gesture.state == .began { following = false }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
 
         func mapView(_ mapView: MKMapView, didSelect annotation: MKAnnotation) {
             guard route == nil, let feature = annotation as? MKMapFeatureAnnotation else { return }
@@ -587,6 +616,10 @@ struct Satellite: UIViewRepresentable {
         let map = MKMapView()
         map.mapType = .hybridFlyover
         map.showsUserLocation = true
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.dragged(_:)))
+        pan.delegate = context.coordinator
+        pan.cancelsTouchesInView = false
+        map.addGestureRecognizer(pan)
         map.delegate = context.coordinator
         map.selectableMapFeatures = [.pointsOfInterest]
         map.addGestureRecognizer(UILongPressGestureRecognizer(target: context.coordinator,
@@ -604,6 +637,7 @@ struct Satellite: UIViewRepresentable {
         state.onPick = onPick
         if state.place !== place {
             state.place = place
+            if place != nil && route == nil { state.following = false }
             if let oldPin = state.pin { map.removeAnnotation(oldPin) }
             state.pin = nil
             if let place {
@@ -619,19 +653,26 @@ struct Satellite: UIViewRepresentable {
             pin.title = pinTitle ?? place?.name
         }
         if state.route !== route {
+            let wasNavigating = state.route != nil
             state.route = route
             map.removeOverlays(map.overlays)
             if let route {
+                if !wasNavigating { state.following = true }
                 map.addOverlay(route.polyline, level: .aboveLabels)
                 state.lastCenter = nil
             }
         }
-        if route != nil {
+        if state.lastRequest != recenterRequest {
+            state.lastRequest = recenterRequest
+            state.following = true
+            state.lastCenter = nil
+        }
+        if state.following {
             let center = CLLocation(latitude: origin.latitude, longitude: origin.longitude)
             if state.lastCenter.map({ center.distance(from: $0) >= 2 }) ?? true {
                 state.lastCenter = center
-                map.setCamera(MKMapCamera(lookingAtCenter: origin, fromDistance: 370,
-                    pitch: 55, heading: course >= 0 ? course : map.camera.heading), animated: true)
+                map.setCamera(MKMapCamera(lookingAtCenter: origin, fromDistance: route == nil ? 750 : 370,
+                    pitch: 55, heading: route != nil && course >= 0 ? course : map.camera.heading), animated: true)
             }
         }
     }
@@ -936,10 +977,43 @@ private final class NavigationVoice: ObservableObject {
     }
 
     private func speak(_ text: String) {
+        guard (UserDefaults.standard.object(forKey: "speechEnabled") as? Bool) ?? true else { return }
         synthesizer.stopSpeaking(at: .immediate)
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "pt-BR")
+        let identifier = UserDefaults.standard.string(forKey: "guideVoiceID") ?? ""
+        utterance.voice = AVSpeechSynthesisVoice(identifier: identifier) ?? AVSpeechSynthesisVoice(language: "pt-BR")
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         synthesizer.speak(utterance)
+    }
+}
+
+private struct NavigationSettings: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("speechEnabled") private var enabled = true
+    @AppStorage("guideVoiceID") private var voiceID = ""
+    private let voices = AVSpeechSynthesisVoice.speechVoices()
+        .filter { $0.language == "pt-BR" }
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Navegação") {
+                    Toggle("Guia de voz", isOn: $enabled)
+                    Picker("Voz", selection: $voiceID) {
+                        Text("Padrão do iPhone").tag("")
+                        ForEach(voices, id: \.identifier) { voice in
+                            Text(voice.name).tag(voice.identifier)
+                        }
+                    }.disabled(!enabled)
+                }
+            }
+            .navigationTitle("Configurações")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Concluir") { dismiss() }
+                }
+            }
+        }
     }
 }
