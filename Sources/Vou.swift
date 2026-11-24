@@ -97,7 +97,8 @@ struct Explorer: View {
     @FocusState private var editing: Bool
 
     var body: some View {
-        Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route)
+        Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
+                  onPick: pickOnMap)
             .ignoresSafeArea(edges: .top)
             .onChange(of: fix.timestamp) { _ in trackPosition() }
             .safeAreaInset(edge: .top) {
@@ -115,16 +116,33 @@ struct Explorer: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: 10) {
                     if route == nil {
-                        TextField("Buscar um lugar", text: $query)
+                        HStack(spacing: 4) {
+                            TextField("Buscar um lugar", text: Binding(get: { query }, set: {
+                                query = $0
+                                lookup()
+                            }))
                             .textFieldStyle(.roundedBorder).focused($editing)
                             .submitLabel(.search).onSubmit { editing = false }
-                            .onChange(of: query) { _ in lookup() }
+                            if !query.isEmpty {
+                                Button {
+                                    query = ""
+                                    lookup()
+                                    editing = true
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .frame(width: 44, height: 44)
+                                }
+                                .accessibilityLabel("Limpar pesquisa")
+                            }
+                        }
                     }
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message).font(.footnote) }
                     if let place {
                         Text(place.name ?? "Local selecionado").font(.headline)
-                        Text(place.placemark.title ?? "").font(.subheadline)
+                        Text(place.placemark.title ?? String(format: "%.5f, %.5f",
+                            place.placemark.coordinate.latitude, place.placemark.coordinate.longitude))
+                            .font(.subheadline)
                         if let route, let guidance {
                             Text(guidance.summary(for: route)).font(.subheadline)
                             Button("Encerrar navegação") {
@@ -157,6 +175,27 @@ struct Explorer: View {
                     }
                 }.padding().background(.regularMaterial)
             }
+    }
+
+    private func pickOnMap(_ point: CLLocationCoordinate2D, _ feature: MKMapFeatureAnnotation?) {
+        guard route == nil else { return }
+        generation += 1
+        let ticket = generation
+        search?.cancel()
+        cancelRouteRequest()
+        editing = false
+        query = ""
+        results = []
+        let pin = MKMapItem(placemark: MKPlacemark(coordinate: point))
+        pin.name = feature?.title ?? "Pino marcado"
+        place = pin
+        if let feature {
+            MKMapItemRequest(mapFeatureAnnotation: feature).getMapItem { item, _ in
+                guard ticket == generation, place === pin, directions == nil, route == nil,
+                      let item else { return }
+                place = item
+            }
+        }
     }
 
     private func lookup() {
@@ -250,14 +289,26 @@ struct Satellite: UIViewRepresentable {
     let place: MKMapItem?
     let route: MKRoute?
 
-    final class Coordinator {
-        let renderer = Renderer()
+    let onPick: (CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void
+
+    final class Coordinator: NSObject, MKMapViewDelegate {
+        var onPick: ((CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void)?
+        var pin: MKPointAnnotation?
         var place: MKMapItem?
         var route: MKRoute?
         var lastCenter: CLLocation?
-    }
 
-    final class Renderer: NSObject, MKMapViewDelegate {
+        func mapView(_ mapView: MKMapView, didSelect annotation: MKAnnotation) {
+            guard route == nil, let feature = annotation as? MKMapFeatureAnnotation else { return }
+            mapView.deselectAnnotation(feature, animated: false)
+            onPick?(feature.coordinate, feature)
+        }
+
+        @objc func dropPin(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began, route == nil, let map = gesture.view as? MKMapView else { return }
+            onPick?(map.convert(gesture.location(in: map), toCoordinateFrom: map), nil)
+        }
+
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             let line = MKPolylineRenderer(overlay: overlay)
             line.strokeColor = .systemCyan
@@ -272,7 +323,10 @@ struct Satellite: UIViewRepresentable {
         let map = MKMapView()
         map.mapType = .hybridFlyover
         map.showsUserLocation = true
-        map.delegate = context.coordinator.renderer
+        map.delegate = context.coordinator
+        map.selectableMapFeatures = [.pointsOfInterest]
+        map.addGestureRecognizer(UILongPressGestureRecognizer(target: context.coordinator,
+            action: #selector(Coordinator.dropPin(_:))))
         map.camera = camera(at: origin)
         return map
     }
@@ -283,13 +337,16 @@ struct Satellite: UIViewRepresentable {
 
     func updateUIView(_ map: MKMapView, context: Context) {
         let state = context.coordinator
+        state.onPick = onPick
         if state.place !== place {
             state.place = place
-            map.removeAnnotations(map.annotations.filter { !($0 is MKUserLocation) })
+            if let oldPin = state.pin { map.removeAnnotation(oldPin) }
+            state.pin = nil
             if let place {
                 let pin = MKPointAnnotation()
                 pin.coordinate = place.placemark.coordinate
                 pin.title = place.name
+                state.pin = pin
                 map.addAnnotation(pin)
             }
             map.setCamera(camera(at: place?.placemark.coordinate ?? origin), animated: true)
