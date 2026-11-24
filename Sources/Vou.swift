@@ -85,6 +85,8 @@ struct Home: View {
 
 struct Explorer: View {
     let fix: CLLocation
+    @Environment(\.scenePhase) private var phase
+    @State private var attemptedRefresh = false
     @StateObject private var network = Connection()
     @AppStorage("recentDestinations.v1") private var recentData = Data()
     @State private var waitingForSearch = false
@@ -111,6 +113,14 @@ struct Explorer: View {
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
                   pinTitle: pinTitle, onPick: pickOnMap)
             .ignoresSafeArea(edges: .top)
+            .task(id: phase == .active && network.online == true) {
+                if phase == .active && network.online == true && !attemptedRefresh {
+                    attemptedRefresh = true
+                    await TripRoute.refreshIfNeeded()
+                } else if phase != .active {
+                    attemptedRefresh = false
+                }
+            }
             .onAppear { TripRoute.purgeExpired() }
             .onChange(of: fix.timestamp) { _ in trackPosition() }
             .onChange(of: network.online) { _ in
@@ -723,25 +733,29 @@ final class TripRoute: Codable {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("recent-trip-v1.json")
     }
+    private static let maxBytes = 2_000_000
+    private static let lifetime: TimeInterval = 7 * 24 * 3600
+    private static let refreshInterval: TimeInterval = 24 * 3600
+
     func save() {
-        guard let data = try? JSONEncoder().encode(self) else { return }
+        guard let data = try? JSONEncoder().encode(self), data.count <= Self.maxBytes else { return }
         try? data.write(to: Self.file, options: [.atomic, .completeFileProtection])
     }
     static func purgeExpired() {
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
               let modified = attrs[.modificationDate] as? Date,
-              Date().timeIntervalSince(modified) < 86400 else {
+              let size = attrs[.size] as? NSNumber, size.intValue <= maxBytes,
+              Date().timeIntervalSince(modified) < lifetime else {
             try? FileManager.default.removeItem(at: file)
             return
         }
     }
-    static func cached(for item: MKMapItem) -> TripRoute? {
+    private static func read() -> TripRoute? {
         purgeExpired()
         guard let data = try? Data(contentsOf: file),
               let trip = try? JSONDecoder().decode(TripRoute.self, from: data),
-              Date().timeIntervalSince(trip.created) < 86400,
-              trip.destination.id == Destination(item, name: "").id,
+              Date().timeIntervalSince(trip.created) < lifetime,
               let first = trip.geometry.first, let last = trip.geometry.last else { return nil }
         var previous = MKMapPoint(first.coordinate)
         var count = 0
@@ -753,5 +767,27 @@ final class TripRoute: Codable {
         }
         guard count > 0, previous.distance(to: MKMapPoint(last.coordinate)) <= 3 else { return nil }
         return trip
+    }
+
+    static func cached(for item: MKMapItem) -> TripRoute? {
+        guard let trip = read(), trip.destination.id == Destination(item, name: "").id else { return nil }
+        return trip
+    }
+
+    @MainActor
+    static func refreshIfNeeded() async {
+        guard let old = read(), Date().timeIntervalSince(old.created) >= refreshInterval,
+              let origin = old.geometry.first else { return }
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: origin.coordinate))
+        request.destination = old.destination.item
+        request.transportType = .automobile
+        let directions = MKDirections(request: request)
+        guard let response = try? await directions.calculate(),
+              let route = response.routes.first, !Task.isCancelled,
+              read()?.created == old.created else { return }
+        let renewed = TripRoute(route, destination: old.destination)
+        guard renewed.geometry.count > 1, renewed.steps.contains(where: { $0.points.count > 1 }) else { return }
+        renewed.save()
     }
 }
