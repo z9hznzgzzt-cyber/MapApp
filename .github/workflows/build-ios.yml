@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 30
 
     env:
@@ -67,6 +67,11 @@ jobs:
           UUID=$(plutil -extract UUID raw "$RUNNER_TEMP/profile.plist")
           TEAM_ID=$(plutil -extract TeamIdentifier.0 raw "$RUNNER_TEMP/profile.plist")
           PROFILE_NAME=$(plutil -extract Name raw "$RUNNER_TEMP/profile.plist")
+          APP_ID=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist")
+          PROFILE_BUNDLE_ID=${APP_ID#*.}
+          if [[ "$PROFILE_BUNDLE_ID" != *'*'* ]]; then
+            echo "BUNDLE_ID=$PROFILE_BUNDLE_ID" >> "$GITHUB_ENV"
+          fi
           echo "TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
           echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
           cp $RUNNER_TEMP/profile.mobileprovision "$PROFILES_DIR/$UUID.mobileprovision"
@@ -80,6 +85,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -archivePath $RUNNER_TEMP/MapApp.xcarchive \
             CODE_SIGN_STYLE=Manual \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
             DEVELOPMENT_TEAM="$TEAM_ID" \
             CODE_SIGN_IDENTITY="${{ vars.CODE_SIGN_IDENTITY || 'Apple Development' }}" \
             PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
