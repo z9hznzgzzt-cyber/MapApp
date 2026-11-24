@@ -93,19 +93,20 @@ struct Explorer: View {
     @State private var search: MKLocalSearch?
     @State private var directions: MKDirections?
     @State private var guidance: Guidance?
+    @State private var nextReroute = Date.distantPast
     @FocusState private var editing: Bool
 
     var body: some View {
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route)
             .ignoresSafeArea(edges: .top)
-            .onChange(of: fix.timestamp) { _ in guidance?.update(fix) }
+            .onChange(of: fix.timestamp) { _ in trackPosition() }
             .safeAreaInset(edge: .top) {
                 if let guidance {
                     VStack(alignment: .leading, spacing: 4) {
                         if !guidance.distanceLabel.isEmpty {
                             Text(guidance.distanceLabel).font(.subheadline)
                         }
-                        Text(guidance.instruction).font(.headline)
+                        Text(busy ? "Recalculando rota…" : guidance.instruction).font(.headline)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding().background(.regularMaterial)
@@ -127,6 +128,7 @@ struct Explorer: View {
                         if let route, let guidance {
                             Text(guidance.summary(for: route)).font(.subheadline)
                             Button("Encerrar navegação") {
+                                cancelRouteRequest()
                                 route = nil
                                 guidance = nil
                             }
@@ -161,7 +163,7 @@ struct Explorer: View {
         generation += 1
         let ticket = generation
         search?.cancel()
-        directions?.cancel()
+        cancelRouteRequest()
         place = nil
         route = nil
         guidance = nil
@@ -190,7 +192,32 @@ struct Explorer: View {
         }
     }
 
+    private func cancelRouteRequest() {
+        let pending = directions
+        directions = nil
+        pending?.cancel()
+        busy = false
+        message = ""
+        nextReroute = .distantPast
+    }
+
+    private func trackPosition() {
+        guard guidance != nil, let destination = place,
+              (0...60).contains(fix.horizontalAccuracy),
+              abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
+        guidance?.update(fix)
+        guard guidance?.offRoute == true else {
+            if directions != nil || !message.isEmpty { cancelRouteRequest() }
+            return
+        }
+        guard guidance?.confirmedDeviation == true, directions == nil,
+              Date() >= nextReroute else { return }
+        nextReroute = Date().addingTimeInterval(20)
+        navigate(to: destination)
+    }
+
     private func navigate(to item: MKMapItem) {
+        let replacingRoute = route != nil
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: fix.coordinate))
         request.destination = item
@@ -201,14 +228,18 @@ struct Explorer: View {
         busy = true
         message = ""
         job.calculate { response, _ in
-            guard ticket == generation else { return }
+            guard ticket == generation, directions === job else { return }
+            directions = nil
             busy = false
-            route = response?.routes.first
+            guard let replacement = response?.routes.first else {
+                message = replacingRoute ? "Falha ao recalcular. Tentaremos novamente." : "Não foi possível traçar uma rota de carro até esse lugar."
+                return
+            }
+            route = replacement
             if let route {
                 guidance = Guidance(route: route)
                 guidance?.update(fix)
             }
-            if route == nil { message = "Não foi possível traçar uma rota de carro até esse lugar." }
         }
     }
 }
@@ -295,7 +326,10 @@ private struct Guidance {
     private var progress = 0.0
     private var lastFix: CLLocation?
     private var arrived = false
-    private var offRoute = false
+    private(set) var offRoute = false
+    private var deviationSince: Date?
+    private var previousSample: Date?
+    private(set) var confirmedDeviation = false
 
     init(route: MKRoute) {
         for step in route.steps {
@@ -336,7 +370,17 @@ private struct Guidance {
             }
         }
         offRoute = best > max(35, fix.horizontalAccuracy * 1.5)
-        guard !offRoute else { return }
+        if offRoute {
+            if deviationSince == nil || previousSample.map({ fix.timestamp.timeIntervalSince($0) > 10 }) == true {
+                deviationSince = fix.timestamp
+            }
+            previousSample = fix.timestamp
+            confirmedDeviation = deviationSince.map { fix.timestamp.timeIntervalSince($0) >= 5 } ?? false
+            return
+        }
+        deviationSince = nil
+        previousSample = nil
+        confirmedDeviation = false
         lastFix = fix
         progress = max(progress, matched)
         if let end = segments.last?.b {
@@ -349,7 +393,7 @@ private struct Guidance {
     }
     var instruction: String {
         if arrived { return "Você chegou ao destino" }
-        if offRoute { return "Fora da rota · retorne ao trajeto indicado" }
+        if offRoute { return "Fora da rota" }
         if let next { return next.instruction }
         return "Siga até o destino"
     }
