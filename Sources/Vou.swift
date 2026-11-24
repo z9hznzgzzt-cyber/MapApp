@@ -854,13 +854,21 @@ private struct Guidance {
         length > 0 ? Int(ceil(route.expectedTravelTime * remaining / length / 60)) : 0
     }
 
-    var distanceLabel: String {
-        guard !arrived && !offRoute else { return "" }
-        let meters = max(0, (next?.start ?? length) - progress)
+    func maneuverDistance(spoken: Bool) -> String {
+        let distance = metersToInstruction
+        let step = distance >= 1000 ? 1000 : (distance >= 100 ? 100 : 50)
+        let meters = Int((distance / Double(step)).rounded()) * step
+        if meters == 0 { return "Agora" }
         if meters >= 1000 {
-            return String(format: "Em %.1f km", locale: Locale.current, meters / 1000)
+            let km = meters / 1000
+            if !spoken { return "Em \(km) km" }
+            return km == 1 ? "Em um quilômetro" : "Em \(km) quilômetros"
         }
-        return "Em \(Int(meters.rounded())) m"
+        return spoken ? "Em \(meters) metros" : "Em \(meters) m"
+    }
+
+    var distanceLabel: String {
+        arrived || offRoute ? "" : maneuverDistance(spoken: false)
     }
 }
 
@@ -1049,17 +1057,7 @@ private final class NavigationVoice: ObservableObject {
         let stage = distance <= 35 ? 2 : (distance <= 200 ? 1 : 0)
         guard stage > nearestStage else { return }
         nearestStage = stage
-        let cue: String
-        if distance >= 1000 {
-            let km = Int((distance / 1000).rounded())
-            cue = km == 1 ? "Em um quilômetro, " : "Em " + String(km) + " quilômetros, "
-        } else {
-            let step = distance < 100 ? 50 : 100
-            let meters = Int((distance / Double(step)).rounded()) * step
-            if meters == 0 { cue = "Agora, " }
-            else if meters == 1000 { cue = "Em um quilômetro, " }
-            else { cue = "Em " + String(meters) + " metros, " }
-        }
+        let cue = guide.maneuverDistance(spoken: true) + ", "
         speak([prefix, cue + guide.instruction].filter { !$0.isEmpty }.joined(separator: " "))
     }
 
