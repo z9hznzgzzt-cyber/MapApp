@@ -147,8 +147,8 @@ struct Explorer: View {
                             Text(guidance.summary(for: route)).font(.subheadline)
                             Button("Encerrar navegação") {
                                 cancelRouteRequest()
-                                route = nil
-                                guidance = nil
+                                self.route = nil
+                                self.guidance = nil
                             }
                         } else {
                             Button("Ir") { navigate(to: place) }
