@@ -153,7 +153,7 @@ struct Explorer: View {
                 VStack(alignment: .trailing, spacing: 12) {
                     if let guidance {
                         HStack(spacing: 14) {
-                            Image(systemName: guidance.arrived ? "flag.checkered" : "location.north.fill")
+                            Image(systemName: busy ? "arrow.triangle.2.circlepath" : guidance.maneuverSymbol)
                                 .font(.title2).accessibilityHidden(true)
                             Divider().frame(height: 40)
                             VStack(alignment: .leading, spacing: 4) {
@@ -838,6 +838,33 @@ private struct Guidance {
     private var next: (start: Double, instruction: String)? {
         maneuvers.first { $0.start > progress + 4 && $0.start < length - 2 }
     }
+    var maneuverSymbol: String {
+        if arrived { return "flag.checkered" }
+        if offRoute { return "location.slash" }
+        guard let next else { return "flag.checkered" }
+        let text = next.instruction.folding(options: [.caseInsensitive, .diacriticInsensitive],
+                                            locale: Locale(identifier: "pt_BR")).lowercased()
+        if text.contains("rotatoria") || text.contains("rotunda") || text.contains("roundabout") {
+            return "arrow.triangle.2.circlepath"
+        }
+        if text.hasPrefix("faca o retorno") || text.hasPrefix("faca um retorno") ||
+            text.contains("meia-volta") || text.contains("u-turn") {
+            return "arrow.uturn.down"
+        }
+        let slight = text.contains("leve") || text.contains("ligeira") || text.contains("slight") ||
+            text.hasPrefix("mantenha") || text.hasPrefix("keep")
+        if text.contains("a direita") || text.contains("pela direita") || text.contains("turn right") ||
+            text.contains("keep right") || text.contains("slight right") {
+            return slight ? "arrow.up.right" : "arrow.turn.up.right"
+        }
+        if text.contains("a esquerda") || text.contains("pela esquerda") || text.contains("turn left") ||
+            text.contains("keep left") || text.contains("slight left") {
+            return slight ? "arrow.up.left" : "arrow.turn.up.left"
+        }
+        if text.contains("em frente") || text.contains("straight") { return "arrow.up" }
+        return "signpost.right"
+    }
+
     var upcomingStart: Double { next?.start ?? length }
     var metersToInstruction: Double { max(0, upcomingStart - progress) }
 
