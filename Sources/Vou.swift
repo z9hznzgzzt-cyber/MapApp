@@ -3,6 +3,7 @@ import MapKit
 import CoreLocation
 import Network
 import Combine
+import AVFoundation
 
 @main
 struct VouApp: App {
@@ -88,6 +89,7 @@ struct Explorer: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("activeDestination.v1") private var activeDestination = ""
     @State private var attemptedRefresh = false
+    @StateObject private var voice = NavigationVoice()
     @StateObject private var network = Connection()
     @AppStorage("recentDestinations.v1") private var recentData = Data()
     @State private var waitingForSearch = false
@@ -126,6 +128,7 @@ struct Explorer: View {
                 }
             }
             .onAppear { TripRoute.purgeExpired() }
+            .onDisappear { voice.reset() }
             .onChange(of: fix.timestamp) { _ in trackPosition() }
             .onChange(of: network.online) { _ in
                 if place == nil && !query.isEmpty { lookup() }
@@ -219,6 +222,7 @@ struct Explorer: View {
                             Button("Encerrar navegação") {
                                 cancelRouteRequest()
                                 activeDestination = ""
+                                voice.reset()
                                 self.route = nil
                                 self.guidance = nil
                             }
@@ -405,6 +409,7 @@ struct Explorer: View {
         activeDestination = cached.destination.id
         route = cached
         guidance = guide
+        voice.begin(guide, announcement: "Viagem retomada.")
         message = ""
     }
 
@@ -422,6 +427,7 @@ struct Explorer: View {
               (0...60).contains(fix.horizontalAccuracy),
               abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
         guidance?.update(fix)
+        if let guidance { voice.update(guidance) }
         if guidance?.arrived == true { activeDestination = "" }
         guard guidance?.offRoute == true else {
             if directions != nil || !message.isEmpty { cancelRouteRequest() }
@@ -471,6 +477,9 @@ struct Explorer: View {
             if let route {
                 guidance = Guidance(route: route)
                 guidance?.update(fix)
+                if let guidance {
+                    voice.begin(guidance, announcement: replacingRoute ? "Rota recalculada." : "Navegação iniciada.")
+                }
             }
         }
     }
@@ -706,6 +715,9 @@ private struct Guidance {
     private var next: (start: Double, instruction: String)? {
         maneuvers.first { $0.start > progress + 4 && $0.start < length - 2 }
     }
+    var upcomingStart: Double { next?.start ?? length }
+    var metersToInstruction: Double { max(0, upcomingStart - progress) }
+
     var instruction: String {
         if arrived { return "Você chegou ao destino" }
         if offRoute { return "Fora da rota" }
@@ -863,5 +875,71 @@ final class TripRoute: Codable {
         let renewed = TripRoute(route, destination: old.destination)
         guard renewed.geometry.count > 1, renewed.steps.contains(where: { $0.points.count > 1 }) else { return }
         renewed.save()
+    }
+}
+
+private final class NavigationVoice: ObservableObject {
+    private let synthesizer = AVSpeechSynthesizer()
+    private var maneuver: Double?
+    private var nearestStage = -1
+    private var arrived = false
+    private var announcedDeviation = false
+
+    init() {
+        synthesizer.usesApplicationAudioSession = false
+    }
+
+    func reset() {
+        synthesizer.stopSpeaking(at: .immediate)
+        maneuver = nil
+        nearestStage = -1
+        arrived = false
+        announcedDeviation = false
+    }
+
+    func begin(_ guide: Guidance, announcement: String) {
+        reset()
+        update(guide, prefix: announcement)
+    }
+
+    func update(_ guide: Guidance, prefix: String = "") {
+        if guide.arrived {
+            guard !arrived else { return }
+            arrived = true
+            speak("Você chegou ao destino.")
+            return
+        }
+        if guide.offRoute {
+            if guide.confirmedDeviation && !announcedDeviation {
+                announcedDeviation = true
+                speak("Você saiu da rota.")
+            }
+            return
+        }
+        if announcedDeviation || maneuver != guide.upcomingStart {
+            announcedDeviation = false
+            maneuver = guide.upcomingStart
+            nearestStage = -1
+        }
+        let distance = guide.metersToInstruction
+        let stage = distance <= 35 ? 2 : (distance <= 200 ? 1 : 0)
+        guard stage > nearestStage else { return }
+        nearestStage = stage
+        let cue: String
+        if distance >= 1000 {
+            let km = String(format: "%.1f", locale: Locale(identifier: "pt_BR"), distance / 1000)
+            cue = "Em " + km + " quilômetros, "
+        } else {
+            cue = "Em " + String(max(5, Int((distance / 5).rounded()) * 5)) + " metros, "
+        }
+        speak([prefix, cue + guide.instruction].filter { !$0.isEmpty }.joined(separator: " "))
+    }
+
+    private func speak(_ text: String) {
+        synthesizer.stopSpeaking(at: .immediate)
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "pt-BR")
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        synthesizer.speak(utterance)
     }
 }
