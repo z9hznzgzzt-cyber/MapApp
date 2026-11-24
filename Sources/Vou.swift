@@ -1,6 +1,8 @@
 import SwiftUI
 import MapKit
 import CoreLocation
+import Network
+import Combine
 
 @main
 struct VouApp: App {
@@ -83,10 +85,16 @@ struct Home: View {
 
 struct Explorer: View {
     let fix: CLLocation
+    @StateObject private var network = Connection()
+    @AppStorage("recentDestinations.v1") private var recentData = Data()
+    @State private var waitingForSearch = false
+    private var recent: [Destination] {
+        (try? JSONDecoder().decode([Destination].self, from: recentData)) ?? []
+    }
     @State private var query = ""
     @State private var results: [MKMapItem] = []
     @State private var place: MKMapItem?
-    @State private var route: MKRoute?
+    @State private var route: TripRoute?
     @State private var message = ""
     @State private var busy = false
     @State private var generation = 0
@@ -103,7 +111,19 @@ struct Explorer: View {
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
                   pinTitle: pinTitle, onPick: pickOnMap)
             .ignoresSafeArea(edges: .top)
+            .onAppear { TripRoute.purgeExpired() }
             .onChange(of: fix.timestamp) { _ in trackPosition() }
+            .onChange(of: network.online) { _ in
+                if place == nil && !query.isEmpty { lookup() }
+                if network.online == true { trackPosition() }
+            }
+            .task(id: waitingForSearch) {
+                guard waitingForSearch else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+                    if network.available && waitingForSearch { lookup() }
+                }
+            }
             .safeAreaInset(edge: .top) {
                 if let guidance {
                     VStack(alignment: .leading, spacing: 4) {
@@ -138,6 +158,16 @@ struct Explorer: View {
                                 .accessibilityLabel("Limpar pesquisa")
                             }
                         }
+                    }
+                    if route == nil && query.isEmpty && !recent.isEmpty {
+                        Menu("Histórico") {
+                            ForEach(recent) { entry in
+                                Button(entry.name) { open(entry) }
+                            }
+                        }
+                    }
+                    if route != nil && network.online == false {
+                        Text(guidance?.offRoute == true ? "Fora da rota. Aguardando conexão para recalcular." : "Sem internet. Seguindo a rota carregada.").font(.footnote)
                     }
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message).font(.footnote) }
@@ -183,6 +213,7 @@ struct Explorer: View {
         let ticket = generation
         search?.cancel()
         cancelRouteRequest()
+        waitingForSearch = false
         editing = false
         query = ""
         results = []
@@ -239,7 +270,9 @@ struct Explorer: View {
         message = ""
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         busy = !term.isEmpty
+        waitingForSearch = false
         guard busy else { return }
+        if network.online == false { pauseSearch(); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             guard ticket == generation else { return }
             let request = MKLocalSearch.Request()
@@ -251,6 +284,7 @@ struct Explorer: View {
             job.start { response, error in
                 guard ticket == generation else { return }
                 busy = false
+                if network.online == false || (error as? URLError)?.code == .notConnectedToInternet { pauseSearch(); return }
                 results = response?.mapItems ?? []
                 if results.isEmpty {
                     message = error == nil || (error as? MKError)?.code == .placemarkNotFound
@@ -258,6 +292,44 @@ struct Explorer: View {
                 }
             }
         }
+    }
+
+    private func pauseSearch() {
+        busy = false
+        waitingForSearch = true
+        message = "Impossível buscar endereços sem internet"
+    }
+
+    private func open(_ entry: Destination) {
+        generation += 1
+        search?.cancel()
+        cancelRouteRequest()
+        clearPinAddress()
+        query = ""
+        results = []
+        waitingForSearch = false
+        editing = false
+        let item = entry.item
+        place = item
+        navigate(to: item)
+    }
+
+    private func restore(_ item: MKMapItem) {
+        guard let cached = TripRoute.cached(for: item),
+              (0...30).contains(fix.horizontalAccuracy),
+              abs(fix.timestamp.timeIntervalSinceNow) < 30 else {
+            message = "Não foi possível traçar uma rota offline até o destino."
+            return
+        }
+        var guide = Guidance(route: cached)
+        guide.update(fix, restoring: true)
+        guard !guide.offRoute else {
+            message = "Não há um caminho salvo da sua localização até o destino."
+            return
+        }
+        route = cached
+        guidance = guide
+        message = ""
     }
 
     private func cancelRouteRequest() {
@@ -278,7 +350,7 @@ struct Explorer: View {
             if directions != nil || !message.isEmpty { cancelRouteRequest() }
             return
         }
-        guard guidance?.confirmedDeviation == true, directions == nil,
+        guard network.online != false, guidance?.confirmedDeviation == true, directions == nil,
               Date() >= nextReroute else { return }
         nextReroute = Date().addingTimeInterval(20)
         navigate(to: destination)
@@ -286,6 +358,10 @@ struct Explorer: View {
 
     private func navigate(to item: MKMapItem) {
         let replacingRoute = route != nil
+        if network.online == false {
+            if !replacingRoute { restore(item) }
+            return
+        }
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: fix.coordinate))
         request.destination = item
@@ -295,15 +371,24 @@ struct Explorer: View {
         directions = job
         busy = true
         message = ""
-        job.calculate { response, _ in
+        job.calculate { response, error in
             guard ticket == generation, directions === job else { return }
             directions = nil
             busy = false
             guard let replacement = response?.routes.first else {
+                if !replacingRoute && (network.online == false || (error as? URLError)?.code == .notConnectedToInternet) {
+                    restore(item)
+                    return
+                }
                 message = replacingRoute ? "Falha ao recalcular. Tentaremos novamente." : "Não foi possível traçar uma rota de carro até esse lugar."
                 return
             }
-            route = replacement
+            let entry = Destination(item, name: pinTitle ?? item.name ?? "Local selecionado")
+            let history = [entry] + recent.filter { $0.id != entry.id }
+            if let data = try? JSONEncoder().encode(Array(history.prefix(20))) { recentData = data }
+            let trip = TripRoute(replacement, destination: entry)
+            trip.save()
+            route = trip
             if let route {
                 guidance = Guidance(route: route)
                 guidance?.update(fix)
@@ -377,7 +462,7 @@ struct Satellite: UIViewRepresentable {
     let origin: CLLocationCoordinate2D
     let course: CLLocationDirection
     let place: MKMapItem?
-    let route: MKRoute?
+    let route: TripRoute?
 
     let pinTitle: String?
     let onPick: (CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void
@@ -386,7 +471,7 @@ struct Satellite: UIViewRepresentable {
         var onPick: ((CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void)?
         var pin: MKPointAnnotation?
         var place: MKMapItem?
-        var route: MKRoute?
+        var route: TripRoute?
         var lastCenter: CLLocation?
 
         func mapView(_ mapView: MKMapView, didSelect annotation: MKAnnotation) {
@@ -482,7 +567,7 @@ private struct Guidance {
     private var previousSample: Date?
     private(set) var confirmedDeviation = false
 
-    init(route: MKRoute) {
+    init(route: TripRoute) {
         for step in route.steps {
             if !step.instructions.isEmpty {
                 maneuvers.append((length, step.instructions))
@@ -500,11 +585,11 @@ private struct Guidance {
         }
     }
 
-    mutating func update(_ fix: CLLocation) {
+    mutating func update(_ fix: CLLocation, restoring: Bool = false) {
         guard !arrived, (0...60).contains(fix.horizontalAccuracy),
               abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
         let p = MKMapPoint(fix.coordinate)
-        let advance = max(90, (lastFix.map { fix.distance(from: $0) } ?? 0) * 2 + fix.horizontalAccuracy)
+        let advance = restoring ? Double.infinity : max(90, (lastFix.map { fix.distance(from: $0) } ?? 0) * 2 + fix.horizontalAccuracy)
         var best = Double.infinity
         var matched = progress
         for segment in segments {
@@ -520,7 +605,7 @@ private struct Guidance {
                 matched = along
             }
         }
-        offRoute = best > max(35, fix.horizontalAccuracy * 1.5)
+        offRoute = best > (restoring ? 20 : max(35, fix.horizontalAccuracy * 1.5))
         if offRoute {
             if deviationSince == nil || previousSample.map({ fix.timestamp.timeIntervalSince($0) > 10 }) == true {
                 deviationSince = fix.timestamp
@@ -548,7 +633,7 @@ private struct Guidance {
         if let next { return next.instruction }
         return "Siga até o destino"
     }
-    func summary(for route: MKRoute) -> String {
+    func summary(for route: TripRoute) -> String {
         let remaining = arrived ? 0 : max(0, length - progress)
         let minutes = length > 0 ? Int(ceil(route.expectedTravelTime * remaining / length / 60)) : 0
         return String(format: "%.1f km · %d min restantes", locale: Locale.current, remaining / 1000, minutes)
@@ -561,5 +646,112 @@ private struct Guidance {
             return String(format: "Em %.1f km", locale: Locale.current, meters / 1000)
         }
         return "Em \(Int(meters.rounded())) m"
+    }
+}
+
+final class Connection: ObservableObject {
+    private let monitor = NWPathMonitor()
+    @Published private(set) var online: Bool?
+    var available: Bool { monitor.currentPath.status == .satisfied }
+
+    init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async { self?.online = path.status == .satisfied }
+        }
+        monitor.start(queue: DispatchQueue(label: "mapapp.connectivity"))
+    }
+    deinit { monitor.cancel() }
+}
+
+struct TripPoint: Codable {
+    let latitude: Double
+    let longitude: Double
+    init(_ point: CLLocationCoordinate2D) {
+        latitude = point.latitude
+        longitude = point.longitude
+    }
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+struct Destination: Codable, Identifiable {
+    let point: TripPoint
+    let name: String
+    var id: String { String(format: "%.5f,%.5f", point.latitude, point.longitude) }
+    init(_ item: MKMapItem, name: String) {
+        point = TripPoint(item.placemark.coordinate)
+        self.name = name
+    }
+    var item: MKMapItem {
+        let result = MKMapItem(placemark: MKPlacemark(coordinate: point.coordinate))
+        result.name = name
+        return result
+    }
+}
+
+final class TripRoute: Codable {
+    struct Step: Codable {
+        let instructions: String
+        let points: [TripPoint]
+        var polyline: MKPolyline { TripRoute.line(points) }
+    }
+    let steps: [Step]
+    let expectedTravelTime: TimeInterval
+    let destination: Destination
+    let created: Date
+    let geometry: [TripPoint]
+    var polyline: MKPolyline { Self.line(geometry) }
+
+    init(_ route: MKRoute, destination: Destination) {
+        self.destination = destination
+        created = Date()
+        expectedTravelTime = route.expectedTravelTime
+        geometry = Self.points(route.polyline)
+        steps = route.steps.map { Step(instructions: $0.instructions, points: Self.points($0.polyline)) }
+    }
+    private static func points(_ line: MKPolyline) -> [TripPoint] {
+        (0..<line.pointCount).map { TripPoint(line.points()[$0].coordinate) }
+    }
+    fileprivate static func line(_ points: [TripPoint]) -> MKPolyline {
+        let coordinates = points.map { $0.coordinate }
+        return MKPolyline(coordinates: coordinates, count: coordinates.count)
+    }
+
+    // Keep only the last complete itinerary, in the system's purgeable cache.
+    private static var file: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("recent-trip-v1.json")
+    }
+    func save() {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        try? data.write(to: Self.file, options: [.atomic, .completeFileProtection])
+    }
+    static func purgeExpired() {
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+              let modified = attrs[.modificationDate] as? Date,
+              Date().timeIntervalSince(modified) < 86400 else {
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
+    }
+    static func cached(for item: MKMapItem) -> TripRoute? {
+        purgeExpired()
+        guard let data = try? Data(contentsOf: file),
+              let trip = try? JSONDecoder().decode(TripRoute.self, from: data),
+              Date().timeIntervalSince(trip.created) < 86400,
+              trip.destination.id == Destination(item, name: "").id,
+              let first = trip.geometry.first, let last = trip.geometry.last else { return nil }
+        var previous = MKMapPoint(first.coordinate)
+        var count = 0
+        for step in trip.steps where step.points.count > 1 {
+            guard let start = step.points.first, let end = step.points.last,
+                  previous.distance(to: MKMapPoint(start.coordinate)) <= 3 else { return nil }
+            previous = MKMapPoint(end.coordinate)
+            count += 1
+        }
+        guard count > 0, previous.distance(to: MKMapPoint(last.coordinate)) <= 3 else { return nil }
+        return trip
     }
 }
