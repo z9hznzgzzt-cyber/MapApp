@@ -847,8 +847,11 @@ private struct Guidance {
     }
     private var remaining: Double { arrived ? 0 : max(0, length - progress) }
     var remainingDistanceLabel: String {
-        remaining < 1000 ? "\(Int(remaining.rounded())) m" :
-            String(format: "%.1f km", locale: Locale.current, remaining / 1000)
+        if remaining >= 1000 { return "\(Int(remaining / 1000)) km" }
+        if remaining == 0 { return "0 m" }
+        let step = remaining < 100 ? 50 : 100
+        let meters = max(step, Int((remaining / Double(step)).rounded()) * step)
+        return meters == 1000 ? "1 km" : "\(meters) m"
     }
     func minutes(for route: TripRoute) -> Int {
         length > 0 ? Int(ceil(route.expectedTravelTime * remaining / length / 60)) : 0
