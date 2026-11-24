@@ -92,25 +92,44 @@ struct Explorer: View {
     @State private var generation = 0
     @State private var search: MKLocalSearch?
     @State private var directions: MKDirections?
+    @State private var guidance: Guidance?
     @FocusState private var editing: Bool
 
     var body: some View {
-        Satellite(origin: fix.coordinate, place: place, route: route)
+        Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route)
             .ignoresSafeArea(edges: .top)
+            .onChange(of: fix.timestamp) { _ in guidance?.update(fix) }
+            .safeAreaInset(edge: .top) {
+                if let guidance {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !guidance.distanceLabel.isEmpty {
+                            Text(guidance.distanceLabel).font(.subheadline)
+                        }
+                        Text(guidance.instruction).font(.headline)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding().background(.regularMaterial)
+                }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("Buscar um lugar", text: $query)
-                        .textFieldStyle(.roundedBorder).focused($editing)
-                        .submitLabel(.search).onSubmit { editing = false }
-                        .onChange(of: query) { _ in lookup() }
+                    if route == nil {
+                        TextField("Buscar um lugar", text: $query)
+                            .textFieldStyle(.roundedBorder).focused($editing)
+                            .submitLabel(.search).onSubmit { editing = false }
+                            .onChange(of: query) { _ in lookup() }
+                    }
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message).font(.footnote) }
                     if let place {
                         Text(place.name ?? "Local selecionado").font(.headline)
                         Text(place.placemark.title ?? "").font(.subheadline)
-                        if let route {
-                            Text(String(format: "%.1f km · %d min de carro", locale: Locale.current,
-                                        route.distance / 1000, max(1, Int(ceil(route.expectedTravelTime / 60)))))
+                        if let route, let guidance {
+                            Text(guidance.summary(for: route)).font(.subheadline)
+                            Button("Encerrar navegação") {
+                                route = nil
+                                guidance = nil
+                            }
                         } else {
                             Button("Ir") { navigate(to: place) }
                                 .buttonStyle(.borderedProminent).disabled(busy)
@@ -145,6 +164,7 @@ struct Explorer: View {
         directions?.cancel()
         place = nil
         route = nil
+        guidance = nil
         results = []
         message = ""
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -184,6 +204,10 @@ struct Explorer: View {
             guard ticket == generation else { return }
             busy = false
             route = response?.routes.first
+            if let route {
+                guidance = Guidance(route: route)
+                guidance?.update(fix)
+            }
             if route == nil { message = "Não foi possível traçar uma rota de carro até esse lugar." }
         }
     }
@@ -191,6 +215,7 @@ struct Explorer: View {
 
 struct Satellite: UIViewRepresentable {
     let origin: CLLocationCoordinate2D
+    let course: CLLocationDirection
     let place: MKMapItem?
     let route: MKRoute?
 
@@ -198,6 +223,7 @@ struct Satellite: UIViewRepresentable {
         let renderer = Renderer()
         var place: MKMapItem?
         var route: MKRoute?
+        var lastCenter: CLLocation?
     }
 
     final class Renderer: NSObject, MKMapViewDelegate {
@@ -242,9 +268,103 @@ struct Satellite: UIViewRepresentable {
             map.removeOverlays(map.overlays)
             if let route {
                 map.addOverlay(route.polyline, level: .aboveLabels)
-                map.setVisibleMapRect(route.polyline.boundingMapRect,
-                    edgePadding: UIEdgeInsets(top: 80, left: 40, bottom: 50, right: 40), animated: true)
+                state.lastCenter = nil
             }
         }
+        if route != nil {
+            let center = CLLocation(latitude: origin.latitude, longitude: origin.longitude)
+            if state.lastCenter.map({ center.distance(from: $0) >= 2 }) ?? true {
+                state.lastCenter = center
+                map.setCamera(MKMapCamera(lookingAtCenter: origin, fromDistance: 370,
+                    pitch: 55, heading: course >= 0 ? course : map.camera.heading), animated: true)
+            }
+        }
+    }
+}
+
+private struct Guidance {
+    private struct Segment {
+        let a: MKMapPoint
+        let b: MKMapPoint
+        let start: Double
+        let length: Double
+    }
+    private var segments: [Segment] = []
+    private var maneuvers: [(start: Double, instruction: String)] = []
+    private var length = 0.0
+    private var progress = 0.0
+    private var lastFix: CLLocation?
+    private var arrived = false
+    private var offRoute = false
+
+    init(route: MKRoute) {
+        for step in route.steps {
+            if !step.instructions.isEmpty {
+                maneuvers.append((length, step.instructions))
+            }
+            let line = step.polyline
+            guard line.pointCount > 1 else { continue }
+            let points = line.points()
+            for index in 1..<line.pointCount {
+                let a = points[index - 1], b = points[index]
+                let distance = a.distance(to: b)
+                guard distance > 0 else { continue }
+                segments.append(Segment(a: a, b: b, start: length, length: distance))
+                length += distance
+            }
+        }
+    }
+
+    mutating func update(_ fix: CLLocation) {
+        guard !arrived, (0...60).contains(fix.horizontalAccuracy),
+              abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
+        let p = MKMapPoint(fix.coordinate)
+        let advance = max(90, (lastFix.map { fix.distance(from: $0) } ?? 0) * 2 + fix.horizontalAccuracy)
+        var best = Double.infinity
+        var matched = progress
+        for segment in segments {
+            guard segment.start + segment.length >= progress - 25,
+                  segment.start <= progress + advance else { continue }
+            let dx = segment.b.x - segment.a.x, dy = segment.b.y - segment.a.y
+            let t = max(0, min(1, ((p.x - segment.a.x) * dx + (p.y - segment.a.y) * dy) / (dx * dx + dy * dy)))
+            let along = segment.start + segment.length * t
+            guard along <= progress + advance else { continue }
+            let distance = p.distance(to: MKMapPoint(x: segment.a.x + dx*t, y: segment.a.y + dy*t))
+            if distance < best {
+                best = distance
+                matched = along
+            }
+        }
+        offRoute = best > max(35, fix.horizontalAccuracy * 1.5)
+        guard !offRoute else { return }
+        lastFix = fix
+        progress = max(progress, matched)
+        if let end = segments.last?.b {
+            arrived = length - progress <= 15 && p.distance(to: end) <= 20
+        }
+    }
+
+    private var next: (start: Double, instruction: String)? {
+        maneuvers.first { $0.start > progress + 4 && $0.start < length - 2 }
+    }
+    var instruction: String {
+        if arrived { return "Você chegou ao destino" }
+        if offRoute { return "Fora da rota · retorne ao trajeto indicado" }
+        if let next { return next.instruction }
+        return "Siga até o destino"
+    }
+    func summary(for route: MKRoute) -> String {
+        let remaining = arrived ? 0 : max(0, length - progress)
+        let minutes = length > 0 ? Int(ceil(route.expectedTravelTime * remaining / length / 60)) : 0
+        return String(format: "%.1f km · %d min restantes", locale: Locale.current, remaining / 1000, minutes)
+    }
+
+    var distanceLabel: String {
+        guard !arrived && !offRoute else { return "" }
+        let meters = max(0, (next?.start ?? length) - progress)
+        if meters >= 1000 {
+            return String(format: "Em %.1f km", locale: Locale.current, meters / 1000)
+        }
+        return "Em \(Int(meters.rounded())) m"
     }
 }
