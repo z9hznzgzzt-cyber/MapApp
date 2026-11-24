@@ -328,7 +328,9 @@ struct Explorer: View {
                 }.frame(maxWidth: .infinity)
                 Divider().frame(height: 38)
                 VStack {
-                    Text("\(guide.minutes(for: trip)) min").font(.title2.bold())
+                    let duration = guide.minutes(for: trip)
+                    Text(String(format: "%d:%02d", duration / 60, duration % 60)).font(.title2.bold())
+                        .accessibilityLabel("Tempo restante: \(duration / 60) horas e \(duration % 60) minutos")
                     Text("Chegada às " + Date().addingTimeInterval(Double(guide.minutes(for: trip)) * 60)
                         .formatted(date: .omitted, time: .shortened)).font(.subheadline)
                 }.frame(maxWidth: .infinity)
