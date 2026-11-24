@@ -122,12 +122,6 @@ struct Explorer: View {
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
                   pinTitle: pinTitle, recenterRequest: recenterRequest, onPick: pickOnMap)
             .ignoresSafeArea(edges: .top)
-            .overlay(alignment: .bottomTrailing) {
-                Button { recenterRequest += 1 } label: {
-                    Image(systemName: "location.fill").frame(width: 46, height: 46)
-                        .background(.regularMaterial, in: Circle())
-                }.accessibilityLabel("Seguir minha localização").padding(12)
-            }
             .sheet(isPresented: $showsSettings) { NavigationSettings() }
             .onChange(of: speechEnabled) { enabled in
                 if !enabled { voice.reset() }
@@ -154,19 +148,39 @@ struct Explorer: View {
                     if network.available && waitingForSearch { lookup() }
                 }
             }
-            .safeAreaInset(edge: .top) {
-                if let guidance {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if !guidance.distanceLabel.isEmpty {
-                            Text(guidance.distanceLabel).font(.subheadline)
-                        }
-                        Text(busy ? "Recalculando rota…" : guidance.instruction).font(.headline)
+            .overlay(alignment: .topTrailing) {
+                VStack(alignment: .trailing, spacing: 12) {
+                    if let guidance {
+                        HStack(spacing: 14) {
+                            Image(systemName: guidance.arrived ? "flag.checkered" : "location.north.fill")
+                                .font(.title2).accessibilityHidden(true)
+                            Divider().frame(height: 40)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(busy ? "Recalculando rota…" : guidance.instruction)
+                                    .font(.title3.weight(.semibold))
+                                if !guidance.distanceLabel.isEmpty {
+                                    Text(guidance.distanceLabel).font(.headline)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(16).mapGlass(RoundedRectangle(cornerRadius: 26))
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding().background(.regularMaterial)
+                    Button { recenterRequest += 1 } label: {
+                        Image(systemName: "location.fill").font(.title3)
+                            .frame(width: 50, height: 50).mapGlass(Circle())
+                    }.accessibilityLabel("Seguir minha localização")
+                }.padding(.horizontal, 16).padding(.top, 8)
+            }
+            .overlay(alignment: .top) {
+                if route == nil {
+                    searchControls.padding(.horizontal, 16)
+                        .padding(.top, editing || panelExpanded || panelDrag < -8 || !results.isEmpty || place != nil
+                                 ? 68 : max(68, bounds.size.height / 2 - 26))
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let trip = route, let guide = guidance {
+                    tripFooter(trip, guide)
+                } else {
                 VStack(alignment: .leading, spacing: 10) {
                     if route == nil {
                         Button {
@@ -188,33 +202,6 @@ struct Explorer: View {
                                 }
                             })
                     }
-                    if route == nil {
-                        HStack(spacing: 4) {
-                            Button {
-                                editing = false
-                                showsSettings = true
-                            } label: {
-                                Image(systemName: "gearshape").frame(width: 44, height: 44)
-                            }.accessibilityLabel("Configurações")
-                            TextField("Buscar um lugar", text: Binding(get: { query }, set: {
-                                query = $0
-                                lookup()
-                            }))
-                            .textFieldStyle(.roundedBorder).focused($editing)
-                            .submitLabel(.search).onSubmit { editing = false }
-                            if !query.isEmpty {
-                                Button {
-                                    query = ""
-                                    lookup()
-                                    editing = true
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .frame(width: 44, height: 44)
-                                }
-                                .accessibilityLabel("Limpar pesquisa")
-                            }
-                        }
-                    }
                     if route == nil && query.isEmpty && place == nil,
                        let entry = recent.first(where: { $0.id == activeDestination }) {
                         Button("Retomar viagem para " + entry.name) {
@@ -226,9 +213,6 @@ struct Explorer: View {
                             if route == nil && network.online == true { navigate(to: destination) }
                         }
                     }
-                    if route != nil && network.online == false {
-                        Text(guidance?.offRoute == true ? "Fora da rota. Aguardando conexão para recalcular." : "Sem internet. Seguindo a rota carregada.").font(.footnote)
-                    }
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message).font(.footnote) }
                     if let place {
@@ -236,19 +220,8 @@ struct Explorer: View {
                         Text(pinDetails ?? place.placemark.title ?? String(format: "%.5f, %.5f",
                             place.placemark.coordinate.latitude, place.placemark.coordinate.longitude))
                             .font(.subheadline)
-                        if let route, let guidance {
-                            Text(guidance.summary(for: route)).font(.subheadline)
-                            Button("Encerrar navegação") {
-                                cancelRouteRequest()
-                                activeDestination = ""
-                                voice.reset()
-                                self.route = nil
-                                self.guidance = nil
-                            }
-                        } else {
-                            Button("Ir") { navigate(to: place) }
-                                .buttonStyle(.borderedProminent).disabled(busy)
-                        }
+                        Button("Ir") { navigate(to: place) }
+                            .buttonStyle(.borderedProminent).disabled(busy)
                     } else if !results.isEmpty {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 12) {
@@ -292,9 +265,62 @@ struct Explorer: View {
                                 (panelExpanded ? bounds.size.height * 0.40 : 0) - panelDrag)))
                         }
                     }
-                }.padding(.horizontal).padding(.bottom, 8).background(.regularMaterial)
+                }.padding(.horizontal).padding(.bottom, 8).mapGlass(RoundedRectangle(cornerRadius: 24))
+                    .padding(.horizontal, 12)
+                }
             }
         }
+    }
+
+    private var searchControls: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                TextField("Buscar no mapa", text: Binding(get: { query }, set: {
+                    query = $0
+                    lookup()
+                })).focused($editing).submitLabel(.search).onSubmit { editing = false }
+                if !query.isEmpty {
+                    Button { query = ""; lookup(); editing = true } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Limpar pesquisa")
+                }
+            }.padding(.horizontal, 16).frame(minHeight: 52).mapGlass(Capsule())
+            Button { editing = false; showsSettings = true } label: {
+                Image(systemName: "gearshape").frame(width: 52, height: 52).mapGlass(Circle())
+            }.accessibilityLabel("Configurações")
+        }.font(.title3)
+    }
+
+    private func tripFooter(_ trip: TripRoute, _ guide: Guidance) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if network.online == false {
+                Text(guide.offRoute ? "Fora da rota. Aguardando conexão." : "Sem internet. Seguindo a rota carregada.")
+            }
+            if !message.isEmpty { Text(message) }
+            HStack(spacing: 10) {
+                VStack {
+                    Text(guide.remainingDistanceLabel).font(.title2.bold())
+                    Text("Distância").font(.subheadline)
+                }.frame(maxWidth: .infinity)
+                Divider().frame(height: 38)
+                VStack {
+                    Text("\(guide.minutes(for: trip)) min").font(.title2.bold())
+                    Text("Chegada às " + Date().addingTimeInterval(Double(guide.minutes(for: trip)) * 60)
+                        .formatted(date: .omitted, time: .shortened)).font(.subheadline)
+                }.frame(maxWidth: .infinity)
+                Button {
+                    cancelRouteRequest()
+                    activeDestination = ""
+                    voice.reset()
+                    route = nil
+                    guidance = nil
+                } label: {
+                    Image(systemName: "xmark").font(.title3.bold()).foregroundStyle(.white)
+                        .frame(width: 50, height: 50).background(Color.red, in: Circle())
+                }.accessibilityLabel("Encerrar navegação")
+            }.monospacedDigit()
+        }.padding(14).mapGlass(RoundedRectangle(cornerRadius: 28)).padding(.horizontal, 12)
     }
 
     private func removeFromHistory(_ entry: Destination) {
@@ -765,10 +791,13 @@ private struct Guidance {
         if let next { return next.instruction }
         return "Siga até o destino"
     }
-    func summary(for route: TripRoute) -> String {
-        let remaining = arrived ? 0 : max(0, length - progress)
-        let minutes = length > 0 ? Int(ceil(route.expectedTravelTime * remaining / length / 60)) : 0
-        return String(format: "%.1f km · %d min restantes", locale: Locale.current, remaining / 1000, minutes)
+    private var remaining: Double { arrived ? 0 : max(0, length - progress) }
+    var remainingDistanceLabel: String {
+        remaining < 1000 ? "\(Int(remaining.rounded())) m" :
+            String(format: "%.1f km", locale: Locale.current, remaining / 1000)
+    }
+    func minutes(for route: TripRoute) -> Int {
+        length > 0 ? Int(ceil(route.expectedTravelTime * remaining / length / 60)) : 0
     }
 
     var distanceLabel: String {
@@ -1015,5 +1044,19 @@ private struct NavigationSettings: View {
                 }
             }
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder func mapGlass<S: Shape>(_ shape: S) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: shape)
+        } else {
+            self.background(.regularMaterial, in: shape)
+        }
+        #else
+        self.background(.regularMaterial, in: shape)
+        #endif
     }
 }
