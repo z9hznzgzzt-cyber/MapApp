@@ -94,11 +94,14 @@ struct Explorer: View {
     @State private var directions: MKDirections?
     @State private var guidance: Guidance?
     @State private var nextReroute = Date.distantPast
+    @State private var geocoder: CLGeocoder?
+    @State private var pinTitle: String?
+    @State private var pinDetails: String?
     @FocusState private var editing: Bool
 
     var body: some View {
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
-                  onPick: pickOnMap)
+                  pinTitle: pinTitle, onPick: pickOnMap)
             .ignoresSafeArea(edges: .top)
             .onChange(of: fix.timestamp) { _ in trackPosition() }
             .safeAreaInset(edge: .top) {
@@ -139,8 +142,8 @@ struct Explorer: View {
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message).font(.footnote) }
                     if let place {
-                        Text(place.name ?? "Local selecionado").font(.headline)
-                        Text(place.placemark.title ?? String(format: "%.5f, %.5f",
+                        Text(pinTitle ?? place.name ?? "Local selecionado").font(.headline)
+                        Text(pinDetails ?? place.placemark.title ?? String(format: "%.5f, %.5f",
                             place.placemark.coordinate.latitude, place.placemark.coordinate.longitude))
                             .font(.subheadline)
                         if let route, let guidance {
@@ -183,6 +186,7 @@ struct Explorer: View {
         editing = false
         query = ""
         results = []
+        clearPinAddress()
         let pin = MKMapItem(placemark: MKPlacemark(coordinate: point))
         pin.name = feature?.title ?? "Pino marcado"
         place = pin
@@ -192,11 +196,39 @@ struct Explorer: View {
                       let item else { return }
                 place = item
             }
+        } else {
+            let location = CLLocation(latitude: point.latitude, longitude: point.longitude)
+            let service = CLGeocoder()
+            geocoder = service
+            pinDetails = "Buscando endereço…"
+            service.reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "pt_BR")) { marks, _ in
+                guard ticket == generation, place === pin else { return }
+                geocoder = nil
+                let mark = marks?.first
+                let street = [mark?.thoroughfare, mark?.subThoroughfare].compactMap { $0 }.joined(separator: ", ")
+                let region = [mark?.locality, mark?.administrativeArea].compactMap { $0 }.joined(separator: " – ")
+                let parts = [street, mark?.subLocality, region, mark?.country].compactMap { $0 }.filter { !$0.isEmpty }
+                if let first = parts.first {
+                    pinTitle = first
+                    let rest = parts.dropFirst().joined(separator: ", ")
+                    pinDetails = rest.isEmpty ? String(format: "%.5f, %.5f", point.latitude, point.longitude) : rest
+                } else {
+                    pinDetails = String(format: "Endereço indisponível · %.5f, %.5f", point.latitude, point.longitude)
+                }
+            }
         }
+    }
+
+    private func clearPinAddress() {
+        geocoder?.cancelGeocode()
+        geocoder = nil
+        pinTitle = nil
+        pinDetails = nil
     }
 
     private func lookup() {
         generation += 1
+        clearPinAddress()
         let ticket = generation
         search?.cancel()
         cancelRouteRequest()
@@ -347,6 +379,7 @@ struct Satellite: UIViewRepresentable {
     let place: MKMapItem?
     let route: MKRoute?
 
+    let pinTitle: String?
     let onPick: (CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void
 
     final class Coordinator: NSObject, MKMapViewDelegate {
@@ -408,6 +441,9 @@ struct Satellite: UIViewRepresentable {
                 map.addAnnotation(pin)
             }
             map.setCamera(camera(at: place?.placemark.coordinate ?? origin), animated: true)
+        }
+        if let pin = state.pin, pin.title != (pinTitle ?? place?.name) {
+            pin.title = pinTitle ?? place?.name
         }
         if state.route !== route {
             state.route = route
