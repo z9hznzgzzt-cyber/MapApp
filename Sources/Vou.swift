@@ -108,9 +108,12 @@ struct Explorer: View {
     @State private var geocoder: CLGeocoder?
     @State private var pinTitle: String?
     @State private var pinDetails: String?
+    @State private var panelExpanded = false
+    @GestureState private var panelDrag: CGFloat = 0
     @FocusState private var editing: Bool
 
     var body: some View {
+        GeometryReader { bounds in
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
                   pinTitle: pinTitle, onPick: pickOnMap)
             .ignoresSafeArea(edges: .top)
@@ -150,6 +153,26 @@ struct Explorer: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: 10) {
                     if route == nil {
+                        Button {
+                            withAnimation { panelExpanded.toggle() }
+                        } label: {
+                            Capsule().fill(.secondary).frame(width: 40, height: 5)
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(panelExpanded ? "Recolher painel" : "Expandir painel")
+                        .highPriorityGesture(DragGesture(minimumDistance: 6)
+                            .updating($panelDrag) { value, state, _ in state = value.translation.height }
+                            .onEnded { value in
+                                withAnimation {
+                                    if abs(value.predictedEndTranslation.height) > 24 {
+                                        panelExpanded = value.predictedEndTranslation.height < 0
+                                    }
+                                }
+                            })
+                    }
+                    if route == nil {
                         HStack(spacing: 4) {
                             TextField("Buscar um lugar", text: Binding(get: { query }, set: {
                                 query = $0
@@ -179,13 +202,6 @@ struct Explorer: View {
                             place = destination
                             restore(destination)
                             if route == nil && network.online == true { navigate(to: destination) }
-                        }
-                    }
-                    if route == nil && query.isEmpty && !recent.isEmpty {
-                        Menu("Histórico") {
-                            ForEach(recent) { entry in
-                                Button(entry.name) { open(entry) }
-                            }
                         }
                     }
                     if route != nil && network.online == false {
@@ -224,10 +240,45 @@ struct Explorer: View {
                                     }
                                 }
                             }
-                        }.frame(maxHeight: 160)
+                        }.frame(maxHeight: panelExpanded ? bounds.size.height * 0.4 : 160)
                     }
-                }.padding().background(.regularMaterial)
+                    if route == nil && query.isEmpty && (panelExpanded || panelDrag < -8) {
+                        Text("Histórico").font(.headline)
+                        if recent.isEmpty {
+                            Text("Nenhum destino no histórico.").foregroundStyle(.secondary)
+                        } else {
+                            List {
+                                ForEach(recent) { entry in
+                                    Button(entry.name) {
+                                        panelExpanded = false
+                                        open(entry)
+                                    }
+                                    .swipeActions(edge: .trailing) {
+                                        Button(role: .destructive) {
+                                            removeFromHistory(entry)
+                                        } label: {
+                                            Label("Apagar", systemImage: "trash")
+                                        }
+                                    }
+                                    .listRowBackground(Color.clear)
+                                }
+                            }
+                            .listStyle(.plain)
+                            .scrollContentBackground(.hidden)
+                            .frame(height: max(44, min(bounds.size.height * 0.40,
+                                (panelExpanded ? bounds.size.height * 0.40 : 0) - panelDrag)))
+                        }
+                    }
+                }.padding(.horizontal).padding(.bottom, 8).background(.regularMaterial)
             }
+        }
+    }
+
+    private func removeFromHistory(_ entry: Destination) {
+        let remaining = recent.filter { $0.id != entry.id }
+        guard let data = try? JSONEncoder().encode(remaining) else { return }
+        recentData = data
+        if activeDestination == entry.id { activeDestination = "" }
     }
 
     private func pickOnMap(_ point: CLLocationCoordinate2D, _ feature: MKMapFeatureAnnotation?) {
