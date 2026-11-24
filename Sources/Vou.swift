@@ -90,6 +90,7 @@ struct Explorer: View {
     @AppStorage("activeDestination.v1") private var activeDestination = ""
     @State private var attemptedRefresh = false
     @State private var showsSettings = false
+    @State private var showRecenter = false
     @State private var recenterRequest = 0
     @AppStorage("speechEnabled") private var speechEnabled = true
     @StateObject private var voice = NavigationVoice()
@@ -119,7 +120,7 @@ struct Explorer: View {
     var body: some View {
         GeometryReader { bounds in
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
-                  pinTitle: pinTitle, recenterRequest: recenterRequest, onPick: pickOnMap)
+                  pinTitle: pinTitle, recenterRequest: recenterRequest, onRecenterVisibility: { showRecenter = $0 }, onPick: pickOnMap)
             .ignoresSafeArea(.container, edges: [.top, .bottom])
             .sheet(isPresented: $showsSettings) { NavigationSettings() }
             .onChange(of: speechEnabled) { enabled in
@@ -163,10 +164,12 @@ struct Explorer: View {
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.padding(16).mapGlass(RoundedRectangle(cornerRadius: 26))
                     }
-                    Button { recenterRequest += 1 } label: {
+                    if showRecenter {
+                    Button { showRecenter = false; recenterRequest += 1 } label: {
                         Image(systemName: "location.fill").font(.title3)
                             .frame(width: 50, height: 50).mapGlass(Circle())
                     }.accessibilityLabel("Seguir minha localização")
+                    }
                 }.padding(.horizontal, 16).padding(.top, 8)
             }
             .overlay(alignment: .bottom) {
@@ -200,7 +203,18 @@ struct Explorer: View {
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message).font(.footnote) }
                     if let place, !panelExpanded {
-                        Text(pinTitle ?? place.name ?? "Local selecionado").font(.headline)
+                        HStack {
+                            Text(pinTitle ?? place.name ?? "Local selecionado").font(.headline)
+                            Spacer()
+                            Button {
+                                editing = false
+                                panelExpanded = false
+                                query = ""
+                                lookup()
+                            } label: {
+                                Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                            }.accessibilityLabel("Fechar local selecionado")
+                        }
                         Text(pinDetails ?? place.placemark.title ?? String(format: "%.5f, %.5f",
                             place.placemark.coordinate.latitude, place.placemark.coordinate.longitude))
                             .font(.subheadline)
@@ -598,6 +612,7 @@ struct Satellite: UIViewRepresentable {
 
     let pinTitle: String?
     let recenterRequest: Int
+    let onRecenterVisibility: (Bool) -> Void
     let onPick: (CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void
 
     final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
@@ -608,9 +623,30 @@ struct Satellite: UIViewRepresentable {
         var lastCenter: CLLocation?
         var following = true
         var lastRequest = 0
+        var manuallyExploring = false
+        var visibility = false
+        var origin: CLLocationCoordinate2D?
+        var onVisibility: ((Bool) -> Void)?
+
+        func updateVisibility(_ map: MKMapView) {
+            guard let origin else { return }
+            let point = map.convert(origin, toPointTo: map)
+            let offset = hypot(point.x - map.bounds.midX, point.y - map.bounds.midY)
+            let visible = manuallyExploring && !following && offset > (visibility ? 10 : 20)
+            guard visible != visibility else { return }
+            visibility = visible
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.visibility == visible else { return }
+                self.onVisibility?(visible)
+            }
+        }
+
+        func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+            updateVisibility(mapView)
+        }
 
         @objc func dragged(_ gesture: UIPanGestureRecognizer) {
-            if gesture.state == .began { following = false }
+            if gesture.state == .began { following = false; manuallyExploring = true }
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -659,10 +695,16 @@ struct Satellite: UIViewRepresentable {
 
     func updateUIView(_ map: MKMapView, context: Context) {
         let state = context.coordinator
+        state.onVisibility = onRecenterVisibility
+        state.origin = origin
         state.onPick = onPick
         if state.place !== place {
             state.place = place
-            if place != nil && route == nil { state.following = false }
+            if route == nil {
+                state.following = place == nil
+                state.manuallyExploring = false
+                state.lastCenter = nil
+            }
             if let oldPin = state.pin { map.removeAnnotation(oldPin) }
             state.pin = nil
             if let place {
@@ -688,10 +730,12 @@ struct Satellite: UIViewRepresentable {
             }
         }
         if state.lastRequest != recenterRequest {
+            state.manuallyExploring = false
             state.lastRequest = recenterRequest
             state.following = true
             state.lastCenter = nil
         }
+        state.updateVisibility(map)
         if state.following {
             let center = CLLocation(latitude: origin.latitude, longitude: origin.longitude)
             if state.lastCenter.map({ center.distance(from: $0) >= 2 }) ?? true {
