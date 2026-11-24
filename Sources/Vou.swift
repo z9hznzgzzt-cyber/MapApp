@@ -119,6 +119,7 @@ struct Explorer: View {
 
     var body: some View {
         GeometryReader { bounds in
+        ZStack(alignment: .bottom) {
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
                   pinTitle: pinTitle, recenterRequest: recenterRequest, onRecenterVisibility: { showRecenter = $0 }, onPick: pickOnMap)
             .ignoresSafeArea(.container, edges: [.top, .bottom])
@@ -172,13 +173,14 @@ struct Explorer: View {
                     }
                 }.padding(.horizontal, 16).padding(.top, 8)
             }
-            .overlay(alignment: .bottom) {
+            Group {
                 if let trip = route, let guide = guidance {
                     tripFooter(trip, guide).padding(.bottom, 4)
                 } else {
                     searchPanel(height: bounds.size.height)
                 }
-            }
+            }.zIndex(1)
+        }
         }
     }
 
@@ -223,16 +225,20 @@ struct Explorer: View {
                     } else if panelExpanded && !query.isEmpty && !results.isEmpty {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 12) {
-                                ForEach(results.indices, id: \.self) { index in
-                                    let item = results[index]
+                                ForEach(results, id: \.self) { item in
                                     Button {
+                                        generation += 1
+                                        search?.cancel()
+                                        waitingForSearch = false
                                         panelExpanded = false
                                         place = item
                                         results = []
                                         editing = false
                                     } label: {
                                         SearchResultRow(item: item, origin: fix)
-                                    }
+                                            .frame(minHeight: 44)
+                                            .contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
                                 }
                             }
                         }.frame(maxHeight: max(80, height * 0.36))
@@ -244,10 +250,13 @@ struct Explorer: View {
                         } else {
                             List {
                                 ForEach(recent) { entry in
-                                    Button(entry.name) {
+                                    Button {
                                         panelExpanded = false
                                         open(entry)
-                                    }
+                                    } label: {
+                                        Text(entry.name).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
                                     .swipeActions(edge: .trailing) {
                                         Button(role: .destructive) {
                                             removeFromHistory(entry)
@@ -267,7 +276,9 @@ struct Explorer: View {
             }
         }
         .padding(6)
-        .mapGlass(RoundedRectangle(cornerRadius: 30))
+        .background {
+            Color.clear.mapGlass(RoundedRectangle(cornerRadius: 30)).allowsHitTesting(false)
+        }
         .padding(.horizontal, 12).padding(.bottom, 4)
         .onChange(of: editing) { focused in
             if focused { panelExpanded = true }
@@ -1040,10 +1051,14 @@ private final class NavigationVoice: ObservableObject {
         nearestStage = stage
         let cue: String
         if distance >= 1000 {
-            let km = String(format: "%.1f", locale: Locale(identifier: "pt_BR"), distance / 1000)
-            cue = "Em " + km + " quilômetros, "
+            let km = Int((distance / 1000).rounded())
+            cue = km == 1 ? "Em um quilômetro, " : "Em " + String(km) + " quilômetros, "
         } else {
-            cue = "Em " + String(max(5, Int((distance / 5).rounded()) * 5)) + " metros, "
+            let step = distance < 100 ? 50 : 100
+            let meters = Int((distance / Double(step)).rounded()) * step
+            if meters == 0 { cue = "Agora, " }
+            else if meters == 1000 { cue = "Em um quilômetro, " }
+            else { cue = "Em " + String(meters) + " metros, " }
         }
         speak([prefix, cue + guide.instruction].filter { !$0.isEmpty }.joined(separator: " "))
     }
