@@ -163,7 +163,7 @@ struct Explorer: View {
                 busy = false
                 results = response?.mapItems ?? []
                 if results.isEmpty {
-                    message = error == nil || (error as NSError?)?.code == MKError.placemarkNotFound.rawValue
+                    message = error == nil || (error as? MKError)?.code == .placemarkNotFound
                         ? "Nenhum lugar encontrado." : "Falha na busca. Verifique a conexão e tente novamente."
                 }
             }
