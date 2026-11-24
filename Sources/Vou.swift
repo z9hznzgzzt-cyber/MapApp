@@ -164,10 +164,7 @@ struct Explorer: View {
                                         results = []
                                         editing = false
                                     } label: {
-                                        VStack(alignment: .leading) {
-                                            Text(item.name ?? "Local").bold()
-                                            Text(item.placemark.title ?? "").font(.caption)
-                                        }.frame(maxWidth: .infinity, alignment: .leading)
+                                        SearchResultRow(item: item, origin: fix)
                                     }
                                 }
                             }
@@ -215,7 +212,7 @@ struct Explorer: View {
             guard ticket == generation else { return }
             let request = MKLocalSearch.Request()
             request.naturalLanguageQuery = term
-            request.resultTypes = .pointOfInterest
+            request.resultTypes = [.address, .pointOfInterest]
             request.region = MKCoordinateRegion(center: fix.coordinate, latitudinalMeters: 20000, longitudinalMeters: 20000)
             let job = MKLocalSearch(request: request)
             search = job
@@ -280,6 +277,67 @@ struct Explorer: View {
                 guidance?.update(fix)
             }
         }
+    }
+}
+
+private struct SearchResultRow: View {
+    let item: MKMapItem
+    let origin: CLLocation
+
+    private var category: (name: String, icon: String) {
+        switch item.pointOfInterestCategory {
+        case .restaurant: return ("Restaurante", "fork.knife")
+        case .cafe: return ("Café", "cup.and.saucer")
+        case .bakery: return ("Padaria", "basket")
+        case .brewery, .nightlife: return ("Bar e vida noturna", "wineglass")
+        case .foodMarket: return ("Mercado", "cart")
+        case .store: return ("Loja", "bag")
+        case .pharmacy: return ("Farmácia", "pills")
+        case .hospital: return ("Hospital", "cross.case")
+        case .gasStation: return ("Posto de combustível", "fuelpump")
+        case .parking: return ("Estacionamento", "parkingsign.circle")
+        case .hotel: return ("Hotel", "bed.double")
+        case .bank, .atm: return ("Serviço bancário", "banknote")
+        case .airport: return ("Aeroporto", "airplane")
+        case .publicTransport: return ("Transporte público", "bus")
+        case .park, .nationalPark: return ("Parque", "leaf")
+        case .school, .university: return ("Educação", "graduationcap")
+        case .museum: return ("Museu", "building.columns")
+        case .library: return ("Biblioteca", "books.vertical")
+        case .beach: return ("Praia", "sun.max")
+        case .movieTheater: return ("Cinema", "film")
+        case .fitnessCenter: return ("Academia", "figure.walk")
+        case .some: return ("Ponto de interesse", "mappin.circle")
+        case nil:
+            let place = item.placemark
+            if place.thoroughfare != nil { return ("Endereço", "signpost.right") }
+            if let name = item.name, let city = place.locality,
+               name.localizedCaseInsensitiveCompare(city) == .orderedSame {
+                return ("Cidade", "building.2")
+            }
+            return ("Localidade", "map")
+        }
+    }
+
+    var body: some View {
+        let info = category
+        let point = item.placemark.coordinate
+        let meters = origin.distance(from: CLLocation(latitude: point.latitude, longitude: point.longitude))
+        let distance = meters < 1000 ? "\(Int(meters.rounded())) m" :
+            String(format: "%.1f km", locale: Locale.current, meters / 1000)
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: info.icon).frame(width: 26).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name ?? "Local").bold()
+                if let address = item.placemark.title {
+                    Text(address).font(.caption)
+                }
+                Text("\(info.name) · \(distance)").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
