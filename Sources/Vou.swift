@@ -86,6 +86,7 @@ struct Home: View {
 struct Explorer: View {
     let fix: CLLocation
     @Environment(\.scenePhase) private var phase
+    @AppStorage("activeDestination.v1") private var activeDestination = ""
     @State private var attemptedRefresh = false
     @StateObject private var network = Connection()
     @AppStorage("recentDestinations.v1") private var recentData = Data()
@@ -114,7 +115,7 @@ struct Explorer: View {
                   pinTitle: pinTitle, onPick: pickOnMap)
             .ignoresSafeArea(edges: .top)
             .task(id: phase == .active && network.online == true) {
-                if phase == .active && network.online == true && !attemptedRefresh {
+                if phase == .active && network.online == true && !attemptedRefresh && activeDestination.isEmpty {
                     attemptedRefresh = true
                     await TripRoute.refreshIfNeeded()
                 } else if phase != .active {
@@ -169,6 +170,17 @@ struct Explorer: View {
                             }
                         }
                     }
+                    if route == nil && query.isEmpty && place == nil,
+                       let entry = recent.first(where: { $0.id == activeDestination }) {
+                        Button("Retomar viagem para " + entry.name) {
+                            cancelRouteRequest()
+                            clearPinAddress()
+                            let destination = entry.item
+                            place = destination
+                            restore(destination)
+                            if route == nil && network.online == true { navigate(to: destination) }
+                        }
+                    }
                     if route == nil && query.isEmpty && !recent.isEmpty {
                         Menu("Histórico") {
                             ForEach(recent) { entry in
@@ -190,6 +202,7 @@ struct Explorer: View {
                             Text(guidance.summary(for: route)).font(.subheadline)
                             Button("Encerrar navegação") {
                                 cancelRouteRequest()
+                                activeDestination = ""
                                 self.route = nil
                                 self.guidance = nil
                             }
@@ -337,6 +350,7 @@ struct Explorer: View {
             message = "Não há um caminho salvo da sua localização até o destino."
             return
         }
+        activeDestination = cached.destination.id
         route = cached
         guidance = guide
         message = ""
@@ -356,6 +370,7 @@ struct Explorer: View {
               (0...60).contains(fix.horizontalAccuracy),
               abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
         guidance?.update(fix)
+        if guidance?.arrived == true { activeDestination = "" }
         guard guidance?.offRoute == true else {
             if directions != nil || !message.isEmpty { cancelRouteRequest() }
             return
@@ -397,7 +412,9 @@ struct Explorer: View {
             let history = [entry] + recent.filter { $0.id != entry.id }
             if let data = try? JSONEncoder().encode(Array(history.prefix(20))) { recentData = data }
             let trip = TripRoute(replacement, destination: entry)
-            trip.save()
+            let saved = trip.save()
+            activeDestination = saved ? entry.id : ""
+            if !saved { message = "Rota disponível nesta sessão. Não foi possível salvá-la para retomada." }
             route = trip
             if let route {
                 guidance = Guidance(route: route)
@@ -571,7 +588,7 @@ private struct Guidance {
     private var length = 0.0
     private var progress = 0.0
     private var lastFix: CLLocation?
-    private var arrived = false
+    private(set) var arrived = false
     private(set) var offRoute = false
     private var deviationSince: Date?
     private var previousSample: Date?
@@ -733,13 +750,18 @@ final class TripRoute: Codable {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("recent-trip-v1.json")
     }
-    private static let maxBytes = 2_000_000
+    private static let maxBytes = 100_000_000
     private static let lifetime: TimeInterval = 7 * 24 * 3600
     private static let refreshInterval: TimeInterval = 24 * 3600
 
-    func save() {
-        guard let data = try? JSONEncoder().encode(self), data.count <= Self.maxBytes else { return }
-        try? data.write(to: Self.file, options: [.atomic, .completeFileProtection])
+    @discardableResult
+    func save() -> Bool {
+        do {
+            let data = try JSONEncoder().encode(self)
+            guard data.count <= Self.maxBytes else { return false }
+            try data.write(to: Self.file, options: [.atomic, .completeFileProtection])
+            return true
+        } catch { return false }
     }
     static func purgeExpired() {
         guard FileManager.default.fileExists(atPath: file.path) else { return }
