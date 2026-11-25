@@ -721,10 +721,18 @@ struct Satellite: UIViewRepresentable {
         var origin: CLLocationCoordinate2D?
         var onVisibility: ((Bool) -> Void)?
 
+        func location(in map: MKMapView, fallback: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+            guard let location = map.userLocation.location,
+                  location.horizontalAccuracy >= 0,
+                  abs(location.timestamp.timeIntervalSinceNow) < 10 else { return fallback }
+            return location.coordinate
+        }
+
         func updateVisibility(_ map: MKMapView) {
             guard let origin else { return }
-            let point = map.convert(origin, toPointTo: map)
-            let offset = hypot(point.x - map.bounds.midX, point.y - map.bounds.midY)
+            let point = map.convert(location(in: map, fallback: origin), toPointTo: map)
+            let center = map.convert(map.camera.centerCoordinate, toPointTo: map)
+            let offset = hypot(point.x - center.x, point.y - center.y)
             let visible = manuallyExploring && !following && offset > (visibility ? 10 : 20)
             guard visible != visibility else { return }
             visibility = visible
@@ -788,21 +796,28 @@ struct Satellite: UIViewRepresentable {
 
     func updateUIView(_ map: MKMapView, context: Context) {
         let state = context.coordinator
-        if abs(map.layoutMargins.bottom - attributionInset) > 1 {
+        let marginsChanged = abs(map.layoutMargins.bottom - attributionInset) > 1
+        if marginsChanged {
             var margins = map.layoutMargins
             margins.bottom = attributionInset
             map.layoutMargins = margins
+            map.layoutIfNeeded()
         }
         state.onVisibility = onRecenterVisibility
         state.origin = origin
         state.onPick = onPick
+        let previousPlace = state.place?.placemark.coordinate
+        let selectedPlace = place?.placemark.coordinate
+        let changedTarget = state.place !== place &&
+            (previousPlace?.latitude != selectedPlace?.latitude ||
+             previousPlace?.longitude != selectedPlace?.longitude)
+        if changedTarget && route == nil {
+            state.following = place == nil
+            state.manuallyExploring = false
+            state.lastCenter = nil
+        }
         if state.place !== place {
             state.place = place
-            if route == nil {
-                state.following = place == nil
-                state.manuallyExploring = false
-                state.lastCenter = nil
-            }
             if let oldPin = state.pin { map.removeAnnotation(oldPin) }
             state.pin = nil
             if let place {
@@ -812,7 +827,6 @@ struct Satellite: UIViewRepresentable {
                 state.pin = pin
                 map.addAnnotation(pin)
             }
-            map.setCamera(camera(at: place?.placemark.coordinate ?? origin), animated: true)
         }
         if let pin = state.pin, pin.title != (pinTitle ?? place?.name) {
             pin.title = pinTitle ?? place?.name
@@ -822,26 +836,37 @@ struct Satellite: UIViewRepresentable {
             state.route = route
             map.removeOverlays(map.overlays)
             if let route {
-                if !wasNavigating { state.following = true }
+                if !wasNavigating {
+                    state.following = true
+                    state.manuallyExploring = false
+                }
                 map.addOverlay(route.polyline, level: .aboveLabels)
                 state.lastCenter = nil
             }
         }
-        if state.lastRequest != recenterRequest {
-            state.manuallyExploring = false
+        let recentering = state.lastRequest != recenterRequest
+        if recentering {
             state.lastRequest = recenterRequest
             state.following = true
+            state.manuallyExploring = false
             state.lastCenter = nil
         }
-        state.updateVisibility(map)
+
         if state.following {
-            let center = CLLocation(latitude: origin.latitude, longitude: origin.longitude)
-            if state.lastCenter.map({ center.distance(from: $0) >= 2 }) ?? true {
+            let target = state.location(in: map, fallback: origin)
+            let center = CLLocation(latitude: target.latitude, longitude: target.longitude)
+            let repositioning = state.lastCenter == nil || marginsChanged
+            if repositioning || state.lastCenter.map({ center.distance(from: $0) >= 2 }) == true {
                 state.lastCenter = center
-                map.setCamera(MKMapCamera(lookingAtCenter: origin, fromDistance: route == nil ? 750 : 370,
-                    pitch: 55, heading: route != nil && course >= 0 ? course : map.camera.heading), animated: true)
+                let heading = route == nil ? 0 : (course >= 0 ? course : (repositioning ? 0 : map.camera.heading))
+                let camera = MKMapCamera(lookingAtCenter: target, fromDistance: route == nil ? 750 : 370,
+                                         pitch: 55, heading: heading)
+                map.setCamera(camera, animated: !repositioning)
             }
+        } else if let selectedPlace, changedTarget || (marginsChanged && !state.manuallyExploring) {
+            map.setCamera(camera(at: selectedPlace), animated: false)
         }
+        state.updateVisibility(map)
     }
 }
 
