@@ -130,6 +130,12 @@ struct Explorer: View {
     @State private var selectedStyle: MKIconStyle?
     @State private var pinTitle: String?
     @State private var pinDetails: String?
+    @State private var pinAddress: String?
+    @State private var selectedHistoryID: String?
+    private var selectedHistory: Destination? {
+        guard let selectedHistoryID else { return nil }
+        return recent.first { $0.id == selectedHistoryID }
+    }
     @State private var panelExpanded = false
     @FocusState private var editing: Bool
 
@@ -163,6 +169,10 @@ struct Explorer: View {
                 } else {
                     cancelTrafficETA()
                 }
+            }
+            .task(id: network.online == true ? selectedHistoryID : nil) {
+                guard network.online == true, let entry = selectedHistory else { return }
+                await recoverDetails(for: entry)
             }
             .task(id: waitingForSearch) {
                 guard waitingForSearch else { return }
@@ -235,7 +245,18 @@ struct Explorer: View {
 
     private func placeCard(_ item: MKMapItem) -> some View {
         let info = item.displayCategory
-        let address = [pinTitle, pinDetails].compactMap { $0 }.joined(separator: ", ")
+        let history = selectedHistory
+        let details = history?.details
+        let icon = history == nil ? info.icon : (details?.categoryIcon ?? "mappin.circle")
+        let category = history == nil ? info.name : (details?.categoryName ?? "Destino salvo")
+        let savedCategory = details?.pointOfInterestCategory
+        let color = history == nil ? item.categoryColor :
+            MKMapItem.categoryColor(for: savedCategory.map { MKPointOfInterestCategory(rawValue: $0) })
+        let pinText = [pinTitle, pinDetails].compactMap { $0 }.joined(separator: ", ")
+        let address = history != nil
+            ? (details?.address ?? "Endereço indisponível")
+            : (!pinText.isEmpty ? pinText : (item.placemark.title ?? String(format: "%.5f, %.5f",
+                item.placemark.coordinate.latitude, item.placemark.coordinate.longitude)))
         return VStack(spacing: 10) {
             ZStack(alignment: .topTrailing) {
                 Group {
@@ -244,10 +265,10 @@ struct Explorer: View {
                             .renderingMode(.template).resizable().scaledToFit()
                             .frame(width: 42, height: 42)
                     } else {
-                        Image(systemName: info.icon).font(.system(size: 30, weight: .semibold))
+                        Image(systemName: icon).font(.system(size: 30, weight: .semibold))
                     }
                 }.foregroundStyle(.white)
-                    .frame(width: 49, height: 49).background(selectedStyle.map { Color($0.backgroundColor) } ?? (item.categoryColor == .white ? Color(white: 0.30) : item.categoryColor), in: Circle())
+                    .frame(width: 49, height: 49).background(selectedStyle.map { Color($0.backgroundColor) } ?? (color == .white ? Color(white: 0.30) : color), in: Circle())
                     .frame(maxWidth: .infinity).accessibilityHidden(true)
                 Button {
                     editing = false
@@ -266,11 +287,10 @@ struct Explorer: View {
             }
             Text(pinTitle ?? item.name ?? "Local selecionado")
                 .font(.title.bold()).multilineTextAlignment(.center)
-            Text(info.name).font(.subheadline).foregroundStyle(.secondary)
+            Text(category).font(.subheadline).foregroundStyle(.secondary)
             HStack(spacing: 10) {
                 Image(systemName: "mappin").accessibilityHidden(true)
-                Text(address.isEmpty ? (item.placemark.title ?? String(format: "%.5f, %.5f",
-                    item.placemark.coordinate.latitude, item.placemark.coordinate.longitude)) : address)
+                Text(address)
                     .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
                 Button { navigate(to: item) } label: {
                     Label("Ir", systemImage: "location.fill").font(.title3.bold())
@@ -303,6 +323,7 @@ struct Explorer: View {
                             cancelRouteRequest()
                             clearPinAddress()
                             let destination = entry.item
+                            selectedHistoryID = entry.id
                             place = destination
                             panelExpanded = false
                             editing = false
@@ -344,8 +365,18 @@ struct Explorer: View {
                                         panelExpanded = false
                                         open(entry)
                                     } label: {
-                                        Text(entry.name).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                            .contentShape(Rectangle())
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(entry.name)
+                                            if let details = entry.details {
+                                                let summary = [details.categoryName, details.address].compactMap { $0 }
+                                                if !summary.isEmpty {
+                                                    Text(summary.joined(separator: " · "))
+                                                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                                }
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                        .contentShape(Rectangle())
                                     }.buttonStyle(.plain)
                                     .accessibilityIdentifier("recent-destination")
                                     .swipeActions(edge: .trailing) {
@@ -360,7 +391,7 @@ struct Explorer: View {
                             }
                             .listStyle(.plain)
                             .scrollContentBackground(.hidden)
-                            .frame(height: min(CGFloat(recent.count) * 50, max(80, height * 0.36)))
+                            .frame(height: min(CGFloat(recent.count) * 66, max(80, height * 0.36)))
                         }
                     }
                 }.padding(.horizontal, 14).padding(.bottom, 10)
@@ -478,6 +509,15 @@ struct Explorer: View {
                 guard ticket == generation, place === pin else { return }
                 geocoder = nil
                 let mark = marks?.first
+                pinAddress = mark?.historyAddress
+                if let pinAddress {
+                    let entry = Destination(pin, name: "")
+                    if var saved = recent.first(where: { $0.id == entry.id && $0.details?.address == nil }) {
+                        saved.details = Destination.Details(address: pinAddress, categoryName: "Pino no mapa",
+                                                            categoryIcon: "mappin.circle", pointOfInterestCategory: nil)
+                        updateHistoryDetails(saved)
+                    }
+                }
                 let street = [mark?.thoroughfare, mark?.subThoroughfare].compactMap { $0 }.joined(separator: ", ")
                 let region = [mark?.locality, mark?.administrativeArea].compactMap { $0 }.joined(separator: " – ")
                 let parts = [street, mark?.subLocality, region, mark?.country].compactMap { $0 }.filter { !$0.isEmpty }
@@ -498,6 +538,8 @@ struct Explorer: View {
         geocoder = nil
         pinTitle = nil
         pinDetails = nil
+        pinAddress = nil
+        selectedHistoryID = nil
     }
 
     private func lookup() {
@@ -553,8 +595,59 @@ struct Explorer: View {
         waitingForSearch = false
         editing = false
         let item = entry.item
+        selectedHistoryID = entry.id
         place = item
         navigate(to: item)
+    }
+
+    private func updateHistoryDetails(_ entry: Destination) {
+        var history = recent
+        guard let index = history.firstIndex(where: { $0.id == entry.id }) else { return }
+        history[index].details = entry.details
+        if let data = try? JSONEncoder().encode(history) { recentData = data }
+    }
+
+    private func recoverDetails(for entry: Destination) async {
+        if entry.details?.address != nil && entry.details?.categoryName != nil { return }
+        let ticket = generation
+        let point = entry.point.coordinate
+        let location = CLLocation(latitude: point.latitude, longitude: point.longitude)
+        var details = entry.details ?? Destination.Details()
+        if details.categoryName == nil {
+            let request = MKLocalSearch.Request()
+            request.naturalLanguageQuery = entry.name
+            request.region = MKCoordinateRegion(center: point, latitudinalMeters: 500, longitudinalMeters: 500)
+            request.resultTypes = [.address, .pointOfInterest]
+            let search = MKLocalSearch(request: request)
+            if let response = try? await search.start() {
+                let match = response.mapItems
+                    .filter { $0.name?.compare(entry.name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+                    .compactMap { candidate -> (MKMapItem, CLLocationDistance)? in
+                        guard let candidateLocation = candidate.placemark.location else { return nil }
+                        let distance = candidateLocation.distance(from: location)
+                        return distance <= 100 ? (candidate, distance) : nil
+                    }
+                    .min { $0.1 < $1.1 }?.0
+                if let match, match.pointOfInterestCategory != nil || match.placemark.historyAddress != nil {
+                    let matchedDetails = Destination.Details(item: match)
+                    details.address = matchedDetails.address ?? details.address
+                    details.categoryName = matchedDetails.categoryName
+                    details.categoryIcon = matchedDetails.categoryIcon
+                    details.pointOfInterestCategory = matchedDetails.pointOfInterestCategory
+                }
+            }
+        }
+        guard ticket == generation, !Task.isCancelled, entry.id == selectedHistoryID else { return }
+        if details.address == nil {
+            let geocoder = CLGeocoder()
+            let marks = try? await geocoder.reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "pt_BR"))
+            details.address = marks?.first?.historyAddress
+        }
+        guard ticket == generation, !Task.isCancelled, entry.id == selectedHistoryID,
+              details.address != nil || details.categoryName != nil else { return }
+        var enriched = entry
+        enriched.details = details
+        updateHistoryDetails(enriched)
     }
 
     private func restore(_ item: MKMapItem, offline: Bool = false) {
@@ -676,7 +769,12 @@ struct Explorer: View {
                 message = replacingRoute ? "Falha ao recalcular. Tentaremos novamente." : "Não foi possível traçar uma rota de carro até esse lugar."
                 return
             }
-            let entry = Destination(item, name: pinTitle ?? item.name ?? "Local selecionado")
+            let details = pinDetails != nil
+                ? Destination.Details(address: pinAddress, categoryName: "Pino no mapa",
+                                      categoryIcon: "mappin.circle", pointOfInterestCategory: nil)
+                : Destination.Details(item: item)
+            let entry = selectedHistory ?? Destination(item, name: pinTitle ?? item.name ?? "Local selecionado",
+                                                        details: details)
             let history = [entry] + recent.filter { $0.id != entry.id }
             if let data = try? JSONEncoder().encode(Array(history.prefix(20))) { recentData = data }
             let trip = TripRoute(replacement, destination: entry)
@@ -698,8 +796,10 @@ struct Explorer: View {
 }
 
 private extension MKMapItem {
-    var categoryColor: Color {
-        switch pointOfInterestCategory {
+    var categoryColor: Color { Self.categoryColor(for: pointOfInterestCategory) }
+
+    static func categoryColor(for category: MKPointOfInterestCategory?) -> Color {
+        switch category {
         case .restaurant, .bakery, .cafe, .brewery, .foodMarket: return .orange
         case .park, .nationalPark, .fitnessCenter: return .green
         case .hospital, .pharmacy: return .red
@@ -1404,13 +1504,46 @@ struct TripPoint: Codable {
     }
 }
 
+private extension CLPlacemark {
+    var historyAddress: String? {
+        let street = [thoroughfare, subThoroughfare].compactMap { $0 }.joined(separator: ", ")
+        let cityAndState = [locality, administrativeArea].compactMap { $0 }.joined(separator: " – ")
+        let parts = [street, subLocality, cityAndState, postalCode].compactMap { $0 }.filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return nil }
+        return (parts + [country].compactMap { $0 }).joined(separator: ", ")
+    }
+}
+
 struct Destination: Codable, Identifiable {
+    struct Details: Codable {
+        var address: String?
+        var categoryName: String?
+        var categoryIcon: String?
+        var pointOfInterestCategory: String?
+
+        init(address: String? = nil, categoryName: String? = nil, categoryIcon: String? = nil,
+             pointOfInterestCategory: String? = nil) {
+            self.address = address
+            self.categoryName = categoryName
+            self.categoryIcon = categoryIcon
+            self.pointOfInterestCategory = pointOfInterestCategory
+        }
+
+        init(item: MKMapItem) {
+            let category = item.displayCategory
+            self.init(address: item.placemark.historyAddress, categoryName: category.name,
+                      categoryIcon: category.icon, pointOfInterestCategory: item.pointOfInterestCategory?.rawValue)
+        }
+    }
+
+    var details: Details?
     let point: TripPoint
     let name: String
     var id: String { String(format: "%.5f,%.5f", point.latitude, point.longitude) }
-    init(_ item: MKMapItem, name: String) {
+    init(_ item: MKMapItem, name: String, details: Details? = nil) {
         point = TripPoint(item.placemark.coordinate)
         self.name = name
+        self.details = details
     }
     var item: MKMapItem {
         let result = MKMapItem(placemark: MKPlacemark(coordinate: point.coordinate))
