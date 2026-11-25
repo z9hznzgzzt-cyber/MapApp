@@ -165,23 +165,78 @@ struct Explorer: View {
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.padding(16).mapGlass(RoundedRectangle(cornerRadius: 26))
                     }
-                    if showRecenter {
-                    Button { showRecenter = false; recenterRequest += 1 } label: {
-                        Image(systemName: "location.fill").font(.title3)
-                            .frame(width: 50, height: 50).mapGlass(Circle())
-                    }.accessibilityLabel("Seguir minha localização")
-                    }
                 }.padding(.horizontal, 16).padding(.top, 8)
             }
             Group {
                 if let trip = route, let guide = guidance {
-                    tripFooter(trip, guide).padding(.bottom, 4)
+                    VStack(alignment: .trailing, spacing: 10) {
+                        if showRecenter { locationButton.padding(.trailing, 16) }
+                        tripFooter(trip, guide)
+                    }.padding(.bottom, 4)
+                } else if let place, !panelExpanded {
+                    VStack(alignment: .trailing, spacing: 10) {
+                        if showRecenter { locationButton.padding(.trailing, 16) }
+                        placeCard(place)
+                    }
                 } else {
-                    searchPanel(height: bounds.size.height)
+                    HStack(alignment: .bottom, spacing: 8) {
+                        searchPanel(height: bounds.size.height)
+                        VStack(spacing: 8) {
+                            if showRecenter { locationButton }
+                            Button { editing = false; showsSettings = true } label: {
+                                Image(systemName: "gearshape").font(.title3)
+                                    .frame(width: 50, height: 50).mapGlass(Circle())
+                            }.accessibilityLabel("Configurações")
+                        }
+                    }.padding(.horizontal, 12).padding(.bottom, 4)
                 }
             }.zIndex(1)
         }
         }
+    }
+
+    private var locationButton: some View {
+        Button { showRecenter = false; recenterRequest += 1 } label: {
+            Image(systemName: "location.fill").font(.title3)
+                .frame(width: 50, height: 50).mapGlass(Circle())
+        }.accessibilityLabel("Seguir minha localização")
+    }
+
+    private func placeCard(_ item: MKMapItem) -> some View {
+        let info = item.displayCategory
+        let address = [pinTitle, pinDetails].compactMap { $0 }.joined(separator: ", ")
+        return VStack(spacing: 12) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: info.icon).font(.title).foregroundStyle(.white)
+                    .frame(width: 58, height: 58).background(Color.purple, in: Circle())
+                    .frame(maxWidth: .infinity).accessibilityHidden(true)
+                Button {
+                    editing = false
+                    panelExpanded = false
+                    query = ""
+                    lookup()
+                } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                        .background(.thinMaterial, in: Circle())
+                }.accessibilityLabel("Fechar local selecionado")
+            }
+            Text(pinTitle ?? item.name ?? "Local selecionado")
+                .font(.title.bold()).multilineTextAlignment(.center)
+            Text(info.name).font(.subheadline).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Image(systemName: "mappin").accessibilityHidden(true)
+                Text(address.isEmpty ? (item.placemark.title ?? String(format: "%.5f, %.5f",
+                    item.placemark.coordinate.latitude, item.placemark.coordinate.longitude)) : address)
+                    .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                Button { navigate(to: item) } label: {
+                    Label("Ir", systemImage: "location.fill").font(.title3.bold())
+                        .padding(.horizontal, 16).frame(minHeight: 50)
+                }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(.green).disabled(busy)
+            }.padding(10).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 22))
+            if busy { ProgressView() }
+            if !message.isEmpty { Text(message).font(.footnote) }
+        }.padding(18).mapGlass(RoundedRectangle(cornerRadius: 30))
+            .padding(.horizontal, 12).padding(.bottom, 4)
     }
 
     private func searchPanel(height: CGFloat) -> some View {
@@ -204,25 +259,7 @@ struct Explorer: View {
                     }
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message).font(.footnote) }
-                    if let place, !panelExpanded {
-                        HStack {
-                            Text(pinTitle ?? place.name ?? "Local selecionado").font(.headline)
-                            Spacer()
-                            Button {
-                                editing = false
-                                panelExpanded = false
-                                query = ""
-                                lookup()
-                            } label: {
-                                Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
-                            }.accessibilityLabel("Fechar local selecionado")
-                        }
-                        Text(pinDetails ?? place.placemark.title ?? String(format: "%.5f, %.5f",
-                            place.placemark.coordinate.latitude, place.placemark.coordinate.longitude))
-                            .font(.subheadline)
-                        Button("Ir") { navigate(to: place) }
-                            .buttonStyle(.borderedProminent).disabled(busy)
-                    } else if panelExpanded && !query.isEmpty && !results.isEmpty {
+                    if panelExpanded && !query.isEmpty && !results.isEmpty {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 12) {
                                 ForEach(results, id: \.self) { item in
@@ -279,7 +316,6 @@ struct Explorer: View {
         .background {
             Color.clear.mapGlass(RoundedRectangle(cornerRadius: 30)).allowsHitTesting(false)
         }
-        .padding(.horizontal, 12).padding(.bottom, 4)
         .onChange(of: editing) { focused in
             if focused { panelExpanded = true }
         }
@@ -309,9 +345,6 @@ struct Explorer: View {
                     Image(systemName: "chevron.down").frame(width: 44, height: 44)
                 }.accessibilityLabel("Fechar busca")
             }
-            Button { editing = false; showsSettings = true } label: {
-                Image(systemName: "gearshape").frame(width: 48, height: 48)
-            }.accessibilityLabel("Configurações")
         }.font(.title3)
     }
 
@@ -556,12 +589,9 @@ struct Explorer: View {
     }
 }
 
-private struct SearchResultRow: View {
-    let item: MKMapItem
-    let origin: CLLocation
-
-    private var category: (name: String, icon: String) {
-        switch item.pointOfInterestCategory {
+private extension MKMapItem {
+    var displayCategory: (name: String, icon: String) {
+        switch pointOfInterestCategory {
         case .restaurant: return ("Restaurante", "fork.knife")
         case .cafe: return ("Café", "cup.and.saucer")
         case .bakery: return ("Padaria", "basket")
@@ -585,9 +615,9 @@ private struct SearchResultRow: View {
         case .fitnessCenter: return ("Academia", "figure.walk")
         case .some: return ("Ponto de interesse", "mappin.circle")
         case nil:
-            let place = item.placemark
+            let place = placemark
             if place.thoroughfare != nil { return ("Endereço", "signpost.right") }
-            if let name = item.name, let city = place.locality,
+            if let name = self.name, let city = place.locality,
                name.localizedCaseInsensitiveCompare(city) == .orderedSame {
                 return ("Cidade", "building.2")
             }
@@ -595,8 +625,14 @@ private struct SearchResultRow: View {
         }
     }
 
+}
+
+private struct SearchResultRow: View {
+    let item: MKMapItem
+    let origin: CLLocation
+
     var body: some View {
-        let info = category
+        let info = item.displayCategory
         let point = item.placemark.coordinate
         let meters = origin.distance(from: CLLocation(latitude: point.latitude, longitude: point.longitude))
         let distance = meters < 1000 ? "\(Int(meters.rounded())) m" :
