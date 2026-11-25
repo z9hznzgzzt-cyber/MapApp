@@ -211,6 +211,8 @@ struct Explorer: View {
         }.accessibilityLabel("Seguir minha localização")
     }
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     private func placeCard(_ item: MKMapItem) -> some View {
         let info = item.displayCategory
         let address = [pinTitle, pinDetails].compactMap { $0 }.joined(separator: ", ")
@@ -229,9 +231,11 @@ struct Explorer: View {
                     query = ""
                     lookup()
                 } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
-                        .background(.thinMaterial, in: Circle())
-                }.accessibilityLabel("Fechar local selecionado")
+                    Image(systemName: "xmark").font(.headline.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .placeCloseButtonStyle()
+                .accessibilityLabel("Fechar local selecionado")
             }
             Text(pinTitle ?? item.name ?? "Local selecionado")
                 .font(.title.bold()).multilineTextAlignment(.center)
@@ -245,7 +249,15 @@ struct Explorer: View {
                     Label("Ir", systemImage: "location.fill").font(.title3.bold())
                         .padding(.horizontal, 16).frame(minHeight: 50)
                 }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(.green).disabled(busy)
-            }.padding(10).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 22))
+            }.padding(10)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    if reduceTransparency {
+                        shape.fill(Color(white: 0.12))
+                    } else {
+                        shape.fill(.thickMaterial).overlay { shape.fill(.black.opacity(0.34)) }
+                    }
+                }
             if busy { ProgressView() }
             if !message.isEmpty { Text(message).font(.footnote) }
         }.padding(18).mapGlass(RoundedRectangle(cornerRadius: 30))
@@ -1214,6 +1226,18 @@ private struct BottomPanelHeight: PreferenceKey {
 }
 
 private extension View {
+    @ViewBuilder func placeCloseButtonStyle() -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.buttonStyle(.glass).buttonBorderShape(.circle)
+        } else {
+            self.buttonStyle(.bordered).clipShape(Circle())
+        }
+        #else
+        self.buttonStyle(.bordered).clipShape(Circle())
+        #endif
+    }
+
     @ViewBuilder func mapGlass<S: Shape>(_ shape: S) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
