@@ -86,6 +86,7 @@ struct Home: View {
 
 struct Explorer: View {
     let fix: CLLocation
+    @ScaledMetric(relativeTo: .title3) private var mapControlSize = 55.0
     @Environment(\.scenePhase) private var phase
     @AppStorage("activeDestination.v1") private var activeDestination = ""
     @State private var attemptedRefresh = false
@@ -203,7 +204,7 @@ struct Explorer: View {
                             if showRecenter { locationButton }
                             Button { editing = false; showsSettings = true } label: {
                                 Image(systemName: "gearshape").font(.title3)
-                                    .frame(width: 50, height: 50).mapGlass(Circle())
+                                    .frame(width: mapControlSize, height: mapControlSize).mapGlass(Circle())
                             }.accessibilityLabel("Configurações")
                         }
                     }.padding(.horizontal, 12).padding(.bottom, 4)
@@ -232,14 +233,18 @@ struct Explorer: View {
     private func placeCard(_ item: MKMapItem) -> some View {
         let info = item.displayCategory
         let address = [pinTitle, pinDetails].compactMap { $0 }.joined(separator: ", ")
-        return VStack(spacing: 12) {
+        return VStack(spacing: 10) {
             ZStack(alignment: .topTrailing) {
                 Group {
                     if let style = selectedStyle {
-                        Image(uiImage: style.image).renderingMode(.template).resizable().scaledToFit().frame(width: 32, height: 32)
-                    } else { Image(systemName: info.icon).font(.title) }
+                        Image(uiImage: style.image)
+                            .renderingMode(.template).resizable().scaledToFit()
+                            .frame(width: 42, height: 42)
+                    } else {
+                        Image(systemName: info.icon).font(.system(size: 30, weight: .semibold))
+                    }
                 }.foregroundStyle(.white)
-                    .frame(width: 58, height: 58).background(selectedStyle.map { Color($0.backgroundColor) } ?? (item.categoryColor == .white ? Color(white: 0.30) : item.categoryColor), in: Circle())
+                    .frame(width: 49, height: 49).background(selectedStyle.map { Color($0.backgroundColor) } ?? (item.categoryColor == .white ? Color(white: 0.30) : item.categoryColor), in: Circle())
                     .frame(maxWidth: .infinity).accessibilityHidden(true)
                 Button {
                     editing = false
@@ -247,10 +252,13 @@ struct Explorer: View {
                     query = ""
                     lookup()
                 } label: {
-                    Image(systemName: "xmark").font(.headline.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44)
+                    Image(systemName: "xmark").font(.subheadline.weight(.semibold))
+                        .frame(width: 38, height: 38)
+                        .mapGlass(Circle(), interactive: true)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .placeCloseButtonStyle()
+                .buttonStyle(.plain)
                 .accessibilityLabel("Fechar local selecionado")
             }
             Text(pinTitle ?? item.name ?? "Local selecionado")
@@ -276,7 +284,8 @@ struct Explorer: View {
                 }
             if busy { ProgressView() }
             if !message.isEmpty { Text(message).font(.footnote) }
-        }.padding(18).mapGlass(RoundedRectangle(cornerRadius: 30))
+        }.padding(18).padding(.bottom, 10)
+            .mapGlass(RoundedRectangle(cornerRadius: 30))
             .padding(.horizontal, 12).padding(.bottom, 4)
     }
 
@@ -354,7 +363,7 @@ struct Explorer: View {
                 }.padding(.horizontal, 14).padding(.bottom, 10)
             }
         }
-        .padding(6)
+        .padding(.horizontal, 6)
         .background {
             Color.clear.mapGlass(RoundedRectangle(cornerRadius: 30)).allowsHitTesting(false)
         }
@@ -378,7 +387,7 @@ struct Explorer: View {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                     }.accessibilityLabel("Limpar pesquisa")
                 }
-            }.padding(.horizontal, 16).frame(minHeight: 48)
+            }.padding(.horizontal, 16)
             if panelExpanded {
                 Button {
                     editing = false
@@ -389,7 +398,7 @@ struct Explorer: View {
                     Image(systemName: "chevron.down").frame(width: 44, height: 44)
                 }.accessibilityLabel("Fechar busca")
             }
-        }.font(.title3)
+        }.font(.title3).frame(minHeight: mapControlSize)
     }
 
     private func tripFooter(_ trip: TripRoute, _ guide: Guidance) -> some View {
@@ -1340,22 +1349,10 @@ private struct BottomPanelHeight: PreferenceKey {
 }
 
 private extension View {
-    @ViewBuilder func placeCloseButtonStyle() -> some View {
+    @ViewBuilder func mapGlass<S: Shape>(_ shape: S, interactive: Bool = false) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            self.buttonStyle(.glass).buttonBorderShape(.circle)
-        } else {
-            self.buttonStyle(.bordered).clipShape(Circle())
-        }
-        #else
-        self.buttonStyle(.bordered).clipShape(Circle())
-        #endif
-    }
-
-    @ViewBuilder func mapGlass<S: Shape>(_ shape: S) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            self.glassEffect(.regular, in: shape)
+            self.glassEffect(.regular.interactive(interactive), in: shape)
         } else {
             self.background(.regularMaterial, in: shape)
         }
