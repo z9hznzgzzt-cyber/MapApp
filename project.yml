@@ -37,3 +37,20 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSLocationWhenInUseUsageDescription: "Usamos sua localização para mostrar lugares próximos e traçar rotas."
+  MapTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: MapApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pedro.MapApp.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  MapApp:
+    build:
+      targets:
+        MapApp: all
+    test:
+      targets: [MapTests]
