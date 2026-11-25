@@ -91,6 +91,7 @@ struct Explorer: View {
     @State private var attemptedRefresh = false
     @State private var showsSettings = false
     @State private var showRecenter = false
+    @State private var bottomPanelHeight: CGFloat = 60
     @State private var recenterRequest = 0
     @AppStorage("speechEnabled") private var speechEnabled = true
     @StateObject private var voice = NavigationVoice()
@@ -122,7 +123,7 @@ struct Explorer: View {
         GeometryReader { bounds in
         ZStack(alignment: .bottom) {
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
-                  pinTitle: pinTitle, recenterRequest: recenterRequest, onRecenterVisibility: { showRecenter = $0 }, onPick: pickOnMap)
+                  pinTitle: pinTitle, attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10, recenterRequest: recenterRequest, onRecenterVisibility: { showRecenter = $0 }, onPick: pickOnMap)
             .ignoresSafeArea(.container, edges: [.top, .bottom])
             .sheet(isPresented: $showsSettings) { NavigationSettings() }
             .onChange(of: speechEnabled) { enabled in
@@ -191,7 +192,14 @@ struct Explorer: View {
                         }
                     }.padding(.horizontal, 12).padding(.bottom, 4)
                 }
-            }.zIndex(1)
+            }
+            .background(GeometryReader { geometry in
+                Color.clear.preference(key: BottomPanelHeight.self, value: geometry.size.height)
+            })
+            .onPreferenceChange(BottomPanelHeight.self) { bottomPanelHeight = $0 }
+            .environment(\.colorScheme, .dark)
+            .tint(.white)
+            .zIndex(1)
         }
         }
     }
@@ -213,7 +221,7 @@ struct Explorer: View {
                         Image(uiImage: style.image).renderingMode(.template).resizable().scaledToFit().frame(width: 32, height: 32)
                     } else { Image(systemName: info.icon).font(.title) }
                 }.foregroundStyle(.white)
-                    .frame(width: 58, height: 58).background(selectedStyle.map { Color($0.backgroundColor) } ?? item.categoryColor, in: Circle())
+                    .frame(width: 58, height: 58).background(selectedStyle.map { Color($0.backgroundColor) } ?? (item.categoryColor == .white ? Color(white: 0.30) : item.categoryColor), in: Circle())
                     .frame(maxWidth: .infinity).accessibilityHidden(true)
                 Button {
                     editing = false
@@ -335,7 +343,8 @@ struct Explorer: View {
                     guard place == nil, route == nil, query != $0 else { return }
                     query = $0
                     lookup()
-                })).focused($editing).submitLabel(.search).onSubmit { editing = false }
+                }), prompt: Text("Buscar no mapa").foregroundColor(.white.opacity(0.95)))
+                .foregroundStyle(.white).focused($editing).submitLabel(.search).onSubmit { editing = false }
                 if !query.isEmpty {
                     Button { query = ""; lookup(); editing = true } label: {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
@@ -604,7 +613,7 @@ private extension MKMapItem {
         case .restaurant, .bakery, .cafe, .brewery, .foodMarket: return .orange
         case .park, .nationalPark, .fitnessCenter: return .green
         case .hospital, .pharmacy: return .red
-        case .beach, .airport, .parking, .publicTransport: return .blue
+        case .beach, .airport, .parking, .publicTransport: return .white
         case .museum, .movieTheater, .nightlife: return .purple
         case .hotel, .store: return .indigo
         case .bank, .atm: return .teal
@@ -682,6 +691,7 @@ struct Satellite: UIViewRepresentable {
     let route: TripRoute?
 
     let pinTitle: String?
+    let attributionInset: CGFloat
     let recenterRequest: Int
     let onRecenterVisibility: (Bool) -> Void
     let onPick: (CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void
@@ -766,6 +776,11 @@ struct Satellite: UIViewRepresentable {
 
     func updateUIView(_ map: MKMapView, context: Context) {
         let state = context.coordinator
+        if abs(map.layoutMargins.bottom - attributionInset) > 1 {
+            var margins = map.layoutMargins
+            margins.bottom = attributionInset
+            map.layoutMargins = margins
+        }
         state.onVisibility = onRecenterVisibility
         state.origin = origin
         state.onPick = onPick
@@ -1191,6 +1206,11 @@ private struct NavigationSettings: View {
             }
         }
     }
+}
+
+private struct BottomPanelHeight: PreferenceKey {
+    static var defaultValue: CGFloat { 0 }
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 private extension View {
