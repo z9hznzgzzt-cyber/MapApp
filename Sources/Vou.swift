@@ -110,6 +110,17 @@ struct Explorer: View {
     @State private var generation = 0
     @State private var search: MKLocalSearch?
     @State private var directions: MKDirections?
+    @State private var etaRequest: MKDirections?
+    @State private var lastETARequest = Date.distantPast
+    @State private var trafficETA: TrafficETA?
+    @AppStorage("showTrafficLayer") private var showTrafficLayer = false
+
+    private struct TrafficETA {
+        let route: ObjectIdentifier
+        let seconds: TimeInterval
+        let remaining: CLLocationDistance
+        let updated: Date
+    }
     @State private var guidance: Guidance?
     @State private var nextReroute = Date.distantPast
     @State private var geocoder: CLGeocoder?
@@ -123,7 +134,7 @@ struct Explorer: View {
         GeometryReader { bounds in
         ZStack(alignment: .bottom) {
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
-                  pinTitle: pinTitle, attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10, recenterRequest: recenterRequest, onRecenterVisibility: { showRecenter = $0 }, onPick: pickOnMap)
+                  pinTitle: pinTitle, showTrafficLayer: showTrafficLayer, attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10, recenterRequest: recenterRequest, onRecenterVisibility: { showRecenter = $0 }, onPick: pickOnMap)
             .ignoresSafeArea(.container, edges: [.top, .bottom])
             .sheet(isPresented: $showsSettings) { NavigationSettings() }
             .onChange(of: speechEnabled) { enabled in
@@ -138,11 +149,16 @@ struct Explorer: View {
                 }
             }
             .onAppear { TripRoute.purgeExpired() }
-            .onDisappear { voice.reset() }
+            .onDisappear { voice.reset(); cancelTrafficETA() }
             .onChange(of: fix.timestamp) { _ in trackPosition() }
             .onChange(of: network.online) { _ in
                 if place == nil && !query.isEmpty { lookup() }
-                if network.online == true { trackPosition() }
+                if network.online == true {
+                    lastETARequest = .distantPast
+                    trackPosition()
+                } else {
+                    cancelTrafficETA()
+                }
             }
             .task(id: waitingForSearch) {
                 guard waitingForSearch else { return }
@@ -389,16 +405,19 @@ struct Explorer: View {
                 }.frame(maxWidth: .infinity)
                 Divider().frame(height: 38)
                 VStack {
-                    let duration = guide.minutes(for: trip)
+                    let now = Date()
+                    let remainingTime = travelTime(for: trip, guide: guide, now: now)
+                    let duration = Int(ceil(remainingTime / 60))
                     Text(String(format: "%d:%02d", duration / 60, duration % 60)).font(.title2.bold())
                         .accessibilityLabel("Tempo restante: \(duration / 60) horas e \(duration % 60) minutos")
-                    Text("Chegada às " + Date().addingTimeInterval(Double(guide.minutes(for: trip)) * 60)
+                    Text("Chegada às " + now.addingTimeInterval(remainingTime)
                         .formatted(date: .omitted, time: .shortened)).font(.subheadline)
                 }.frame(maxWidth: .infinity)
                 Button {
                     cancelRouteRequest()
                     activeDestination = ""
                     voice.reset()
+                    cancelTrafficETA()
                     route = nil
                     guidance = nil
                 } label: {
@@ -541,6 +560,7 @@ struct Explorer: View {
             return
         }
         activeDestination = cached.destination.id
+        lastETARequest = .distantPast
         route = cached
         guidance = guide
         voice.begin(guide, announcement: "Viagem retomada.")
@@ -562,15 +582,59 @@ struct Explorer: View {
               abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
         guidance?.update(fix)
         if let guidance { voice.update(guidance) }
-        if guidance?.arrived == true { activeDestination = "" }
+        if guidance?.arrived == true { activeDestination = ""; cancelTrafficETA() }
         guard guidance?.offRoute == true else {
             if directions != nil || !message.isEmpty { cancelRouteRequest() }
+            refreshTrafficETA(to: destination)
             return
         }
+        cancelTrafficETA()
         guard network.online != false, guidance?.confirmedDeviation == true, directions == nil,
               Date() >= nextReroute else { return }
         nextReroute = Date().addingTimeInterval(20)
         navigate(to: destination)
+    }
+
+    private func travelTime(for trip: TripRoute, guide: Guidance, now: Date) -> TimeInterval {
+        if let trafficETA, trafficETA.route == ObjectIdentifier(trip),
+           network.online == true, !guide.offRoute,
+           now.timeIntervalSince(trafficETA.updated) < 300 {
+            return trafficETA.seconds * min(1, guide.remaining / trafficETA.remaining)
+        }
+        return guide.estimatedTravelTime(for: trip)
+    }
+
+    private func cancelTrafficETA() {
+        let pending = etaRequest
+        etaRequest = nil
+        pending?.cancel()
+        trafficETA = nil
+    }
+
+    private func refreshTrafficETA(to destination: MKMapItem) {
+        guard phase == .active, network.online == true, let route, let guidance,
+              !guidance.arrived, guidance.remaining >= 100, etaRequest == nil, directions == nil,
+              Date().timeIntervalSince(lastETARequest) >= 120 else { return }
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: fix.coordinate))
+        request.destination = destination
+        request.transportType = .automobile
+        let job = MKDirections(request: request)
+        let remaining = guidance.remaining
+        lastETARequest = Date()
+        etaRequest = job
+        job.calculateETA { response, _ in
+            DispatchQueue.main.async {
+                guard etaRequest === job else { return }
+                etaRequest = nil
+                guard self.route === route, network.online == true,
+                      let response, response.expectedTravelTime.isFinite,
+                      response.expectedTravelTime > 0,
+                      abs(response.distance - remaining) <= max(150, remaining * 0.10) else { return }
+                trafficETA = TrafficETA(route: ObjectIdentifier(route), seconds: response.expectedTravelTime,
+                                        remaining: remaining, updated: Date())
+            }
+        }
     }
 
     private func navigate(to item: MKMapItem) {
@@ -607,6 +671,8 @@ struct Explorer: View {
             let saved = trip.save()
             activeDestination = saved ? entry.id : ""
             if !saved { message = "Rota disponível nesta sessão. Não foi possível salvá-la para retomada." }
+            cancelTrafficETA()
+            lastETARequest = Date()
             route = trip
             if let route {
                 guidance = Guidance(route: route)
@@ -703,6 +769,7 @@ struct Satellite: UIViewRepresentable {
     let route: TripRoute?
 
     let pinTitle: String?
+    let showTrafficLayer: Bool
     let attributionInset: CGFloat
     let recenterRequest: Int
     let onRecenterVisibility: (Bool) -> Void
@@ -716,6 +783,7 @@ struct Satellite: UIViewRepresentable {
         var lastCenter: CLLocation?
         var following = true
         var lastRequest = 0
+        var showingTraffic: Bool?
         var manuallyExploring = false
         var visibility = false
         var origin: CLLocationCoordinate2D?
@@ -776,7 +844,7 @@ struct Satellite: UIViewRepresentable {
 
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView()
-        map.mapType = .hybridFlyover
+        updateMapStyle(map, state: context.coordinator)
         map.showsUserLocation = true
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.dragged(_:)))
         pan.delegate = context.coordinator
@@ -790,12 +858,27 @@ struct Satellite: UIViewRepresentable {
         return map
     }
 
+    private func updateMapStyle(_ map: MKMapView, state: Coordinator) {
+        guard state.showingTraffic != showTrafficLayer else { return }
+        let previousCamera = map.camera
+        if showTrafficLayer {
+            let configuration = MKHybridMapConfiguration(elevationStyle: .realistic)
+            configuration.showsTraffic = true
+            map.preferredConfiguration = configuration
+        } else {
+            map.mapType = .hybridFlyover
+        }
+        if state.showingTraffic != nil { map.setCamera(previousCamera, animated: false) }
+        state.showingTraffic = showTrafficLayer
+    }
+
     private func camera(at point: CLLocationCoordinate2D) -> MKMapCamera {
         MKMapCamera(lookingAtCenter: point, fromDistance: 750, pitch: 55, heading: 0)
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
         let state = context.coordinator
+        updateMapStyle(map, state: state)
         let marginsChanged = abs(map.layoutMargins.bottom - attributionInset) > 1
         if marginsChanged {
             var margins = map.layoutMargins
@@ -984,7 +1067,7 @@ private struct Guidance {
         if let next { return next.instruction }
         return "Siga até o destino"
     }
-    private var remaining: Double { arrived ? 0 : max(0, length - progress) }
+    var remaining: Double { arrived ? 0 : max(0, length - progress) }
     var remainingDistanceLabel: String {
         if remaining >= 1000 { return "\(Int(remaining / 1000)) km" }
         if remaining == 0 { return "0 m" }
@@ -992,8 +1075,8 @@ private struct Guidance {
         let meters = max(step, Int((remaining / Double(step)).rounded()) * step)
         return meters == 1000 ? "1 km" : "\(meters) m"
     }
-    func minutes(for route: TripRoute) -> Int {
-        length > 0 ? Int(ceil(route.expectedTravelTime * remaining / length / 60)) : 0
+    func estimatedTravelTime(for route: TripRoute) -> TimeInterval {
+        length > 0 ? route.expectedTravelTime * remaining / length : 0
     }
 
     func maneuverDistance(spoken: Bool) -> String {
@@ -1218,6 +1301,7 @@ private struct NavigationSettings: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("speechEnabled") private var enabled = true
     @AppStorage("guideVoiceID") private var voiceID = ""
+    @AppStorage("showTrafficLayer") private var showTrafficLayer = false
     private let voices = AVSpeechSynthesisVoice.speechVoices()
         .filter { $0.language == "pt-BR" }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -1225,6 +1309,11 @@ private struct NavigationSettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Toggle("Mostrar trânsito no mapa", isOn: $showTrafficLayer)
+                } footer: {
+                    Text("Usa o mapa de satélite híbrido para mostrar as condições de trânsito onde houver cobertura. Desative para voltar ao Flyover.")
+                }
                 Section("Navegação") {
                     Toggle("Guia de voz", isOn: $enabled)
                     Picker("Voz", selection: $voiceID) {
