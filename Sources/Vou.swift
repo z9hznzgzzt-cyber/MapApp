@@ -1058,9 +1058,10 @@ private struct Satellite: UIViewRepresentable {
                let fix = map.userLocation.location, map.bounds.width > 0, map.bounds.height > 0 {
                 let center = map.camera.centerCoordinate
                 let dot = map.convert(fix.coordinate, toPointTo: map)
+                let centerPoint = map.convert(center, toPointTo: map)
                 let probe = String(format: "%.6f|%.6f|%.6f|%.6f|%.0f|%.0f|%ld",
                                    center.latitude, center.longitude, fix.coordinate.latitude, fix.coordinate.longitude,
-                                   dot.x - map.bounds.midX, dot.y - map.bounds.midY, map.userTrackingMode.rawValue)
+                                   dot.x - centerPoint.x, dot.y - centerPoint.y, map.userTrackingMode.rawValue)
                 if lastProbe != probe {
                     lastProbe = probe
                     DispatchQueue.main.async { [weak self] in self?.reportCamera?(probe) }

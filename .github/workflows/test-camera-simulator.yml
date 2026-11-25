@@ -19,4 +19,14 @@ jobs:
           xcodebuild build-for-testing -scheme MapApp -destination "id=$id" -derivedDataPath build
           xcrun simctl install "$id" build/Build/Products/Debug-iphonesimulator/MapApp.app
           xcrun simctl privacy "$id" grant location com.pedro.MapApp
-          xcodebuild test-without-building -scheme MapApp -destination "id=$id" -derivedDataPath build -parallel-testing-enabled NO
+          xcodebuild test-without-building -scheme MapApp -destination "id=$id" -derivedDataPath build -parallel-testing-enabled NO -resultBundlePath camera-test.xcresult
+
+      - name: Exportar capturas do simulador
+        if: always()
+        run: xcrun xcresulttool export attachments --path camera-test.xcresult --output-path camera-screens
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: camera-screens
+          path: camera-screens/
+          if-no-files-found: error

@@ -74,6 +74,10 @@ final class MapTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(1.4))
         let camera = try XCTUnwrap(Camera(probe.label), "\(step) probe: \(probe.label)")
         XCTAssertLessThanOrEqual(camera.center.distance(from: camera.fix), 15, "\(step) after settling")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "camera-" + step.replacingOccurrences(of: " ", with: "-")
+        shot.lifetime = .keepAlways
+        add(shot)
         print("CAMERA_CHECK \(step): center distance \(camera.center.distance(from: camera.fix)) m, screen offset \(camera.screenOffset) pt")
     }
 }
