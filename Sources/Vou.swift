@@ -899,6 +899,7 @@ private struct Satellite: UIViewRepresentable {
     let place: MKMapItem?
     let route: TripRoute?
     let guidance: Guidance?
+    let focus: MapFocusRequest.Target
 
     private static let navigationDistance: CLLocationDistance = 300
     private static let navigationPitch: CGFloat = 60
@@ -911,7 +912,6 @@ private struct Satellite: UIViewRepresentable {
     let pinTitle: String?
     let showTrafficLayer: Bool
     let attributionInset: CGFloat
-    let focus: MapFocusRequest.Target
     let onRecenterVisibility: (Bool) -> Void
     let onAutomaticRecenter: () -> Void
     let onPick: (CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void
