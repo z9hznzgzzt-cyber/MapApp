@@ -95,6 +95,7 @@ struct Explorer: View {
     @State private var showsSettings = false
     @State private var showRecenter = false
     @State private var bottomPanelHeight: CGFloat = 60
+    @State private var debugCamera = "aguardando"
     @State private var cameraRequest = MapFocusRequest(target: .location)
     @AppStorage("speechEnabled") private var speechEnabled = true
     @StateObject private var voice = NavigationVoice()
@@ -147,8 +148,14 @@ struct Explorer: View {
                       route: route, guidance: guidance, focus: cameraRequest.target, pinTitle: pinTitle,
                       showTrafficLayer: showTrafficLayer, attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,
                       onRecenterVisibility: { showRecenter = $0 },
-                      onAutomaticRecenter: { focusMap(.location) }, onPick: pickOnMap)
+                      onAutomaticRecenter: { focusMap(.location) }, onPick: pickOnMap,
+                      reportCamera: { debugCamera = $0 })
                 .id(cameraRequest.id)
+        }
+        .overlay(alignment: .topLeading) {
+            if ProcessInfo.processInfo.arguments.contains("-ui-camera-probe") {
+                Text(debugCamera).font(.caption2).padding(.top, 48).accessibilityIdentifier("camera-probe")
+            }
         }
             .ignoresSafeArea(.container, edges: [.top, .bottom])
             .sheet(isPresented: $showsSettings) { NavigationSettings() }
@@ -915,6 +922,7 @@ private struct Satellite: UIViewRepresentable {
     let onRecenterVisibility: (Bool) -> Void
     let onAutomaticRecenter: () -> Void
     let onPick: (CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void
+    let reportCamera: (String) -> Void
 
     final class Coordinator: NSObject, MKMapViewDelegate {
         var onPick: ((CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void)?
@@ -930,6 +938,8 @@ private struct Satellite: UIViewRepresentable {
         var visibility = false
         var origin: CLLocationCoordinate2D?
         var onVisibility: ((Bool) -> Void)?
+        var reportCamera: ((String) -> Void)?
+        private var lastProbe: String?
         var onAutomaticRecenter: (() -> Void)?
         private var automaticReturn: Task<Void, Never>?
         private var touchingMap = false
@@ -1049,12 +1059,31 @@ private struct Satellite: UIViewRepresentable {
             stopRouteTransition()
             automaticReturn?.cancel()
             automaticReturn = nil
+            reportCamera = nil
             onVisibility = nil
             onAutomaticRecenter = nil
             onPick = nil
         }
 
+        func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+            updateVisibility(mapView)
+        }
+
         func updateVisibility(_ map: MKMapView) {
+            if ProcessInfo.processInfo.arguments.contains("-ui-camera-probe"),
+               let fix = map.userLocation.location, map.bounds.width > 0, map.bounds.height > 0 {
+                let center = map.camera.centerCoordinate
+                let dot = map.convert(fix.coordinate, toPointTo: map)
+                let centerPoint = map.convert(center, toPointTo: map)
+                let probe = String(format: "%.6f|%.6f|%.6f|%.6f|%.0f|%.0f|%ld",
+                                   center.latitude, center.longitude, fix.coordinate.latitude, fix.coordinate.longitude,
+                                   dot.x - centerPoint.x, dot.y - centerPoint.y, map.userTrackingMode.rawValue)
+                if lastProbe != probe {
+                    lastProbe = probe
+                    DispatchQueue.main.async { [weak self] in self?.reportCamera?(probe) }
+                }
+            }
+
             let visible: Bool
             if manuallyExploring && !following, let origin {
                 let userCoordinate = map.userLocation.location?.coordinate ?? origin
@@ -1190,6 +1219,7 @@ private struct Satellite: UIViewRepresentable {
             map.layoutMargins = margins
             map.layoutIfNeeded()
         }
+        state.reportCamera = reportCamera
         state.onVisibility = onRecenterVisibility
         state.onAutomaticRecenter = onAutomaticRecenter
         state.origin = origin
