@@ -131,12 +131,7 @@ jobs:
           ipas=("$RUNNER_TEMP"/export/*.ipa)
           test "${#ipas[@]}" -eq 1
           unzip -tq "${ipas[0]}"
-          unzip -Z1 "${ipas[0]}" | grep -E '^Payload/[^/]+[.]app/_CodeSignature/CodeResources
-
-      - name: Limpar keychain
-        if: always()
-        run: security delete-keychain "$KEYCHAIN_PATH" || true
-
+          unzip -Z1 "${ipas[0]}" | grep -E '^Payload/[^/]+[.]app/_CodeSignature/CodeResources$'
           cp "${ipas[0]}" "$RUNNER_TEMP/Overlane.ipa"
 
       - name: Enviar o IPA para download direto
