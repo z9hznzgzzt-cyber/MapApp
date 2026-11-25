@@ -253,10 +253,10 @@ struct Explorer: View {
         let color = history == nil ? item.categoryColor :
             MKMapItem.categoryColor(for: savedCategory.map { MKPointOfInterestCategory(rawValue: $0) })
         let pinText = [pinTitle, pinDetails].compactMap { $0 }.joined(separator: ", ")
+        let coordinates = item.placemark.coordinate.displayCoordinates
         let address = history != nil
-            ? (details?.address ?? "Endereço indisponível")
-            : (!pinText.isEmpty ? pinText : (item.placemark.title ?? String(format: "%.5f, %.5f",
-                item.placemark.coordinate.latitude, item.placemark.coordinate.longitude)))
+            ? (details?.address ?? coordinates)
+            : (!pinText.isEmpty ? pinText : (item.placemark.title ?? coordinates))
         return VStack(spacing: 10) {
             ZStack(alignment: .topTrailing) {
                 Group {
@@ -367,13 +367,10 @@ struct Explorer: View {
                                     } label: {
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(entry.name)
-                                            if let details = entry.details {
-                                                let summary = [details.categoryName, details.address].compactMap { $0 }
-                                                if !summary.isEmpty {
-                                                    Text(summary.joined(separator: " · "))
-                                                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                                }
-                                            }
+                                            let address = entry.details?.address ?? entry.point.coordinate.displayCoordinates
+                                            let summary = [entry.details?.categoryName, address].compactMap { $0 }
+                                            Text(summary.joined(separator: " · "))
+                                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                         }
                                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                         .contentShape(Rectangle())
@@ -521,12 +518,12 @@ struct Explorer: View {
                 let street = [mark?.thoroughfare, mark?.subThoroughfare].compactMap { $0 }.joined(separator: ", ")
                 let region = [mark?.locality, mark?.administrativeArea].compactMap { $0 }.joined(separator: " – ")
                 let parts = [street, mark?.subLocality, region, mark?.country].compactMap { $0 }.filter { !$0.isEmpty }
-                if let first = parts.first {
+                if pinAddress != nil, let first = parts.first {
                     pinTitle = first
                     let rest = parts.dropFirst().joined(separator: ", ")
-                    pinDetails = rest.isEmpty ? String(format: "%.5f, %.5f", point.latitude, point.longitude) : rest
+                    pinDetails = rest.isEmpty ? point.displayCoordinates : rest
                 } else {
-                    pinDetails = String(format: "Endereço indisponível · %.5f, %.5f", point.latitude, point.longitude)
+                    pinDetails = point.displayCoordinates
                 }
             }
         }
@@ -915,6 +912,9 @@ private struct Satellite: UIViewRepresentable {
         private var touchingMap = false
         private var followAnimationStarted: TimeInterval?
         private var routeDisplayLink: CADisplayLink?
+        private var completedLine: MKPolyline?
+        private var remainingLine: MKPolyline?
+        private var travelledFraction: CGFloat = 0
         private weak var routeMap: MKMapView?
         private var displayedProgress: Double?
         private var sampleTime: Date?
@@ -1111,10 +1111,39 @@ private struct Satellite: UIViewRepresentable {
             onPick?(map.convert(gesture.location(in: map), toCoordinateFrom: map), nil)
         }
 
+        func replaceRouteLines(on map: MKMapView, with trip: TripRoute?, fraction: CGFloat) {
+            let previous = [completedLine, remainingLine].compactMap { $0 }
+            map.removeOverlays(previous)
+            completedLine = nil
+            remainingLine = nil
+            travelledFraction = fraction
+            guard let trip else { return }
+
+            let base = trip.polyline
+            let ahead = MKPolyline(points: base.points(), count: base.pointCount)
+            completedLine = base
+            remainingLine = ahead
+            map.addOverlay(base, level: .aboveLabels)
+            map.insertOverlay(ahead, above: base)
+        }
+
+        func updateRouteProgress(on map: MKMapView, fraction: CGFloat) {
+            guard travelledFraction != fraction else { return }
+            travelledFraction = fraction
+            if let remainingLine, let renderer = map.renderer(for: remainingLine) as? MKPolylineRenderer {
+                renderer.strokeStart = fraction
+                renderer.setNeedsDisplay()
+            }
+        }
+
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-            let line = MKPolylineRenderer(overlay: overlay)
-            line.strokeColor = .systemCyan
+            guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
+            let line = MKPolylineRenderer(polyline: polyline)
+            let isRemaining = polyline === remainingLine
+            line.strokeColor = isRemaining ? .systemCyan : UIColor(red: 0.10, green: 0.34, blue: 0.40, alpha: 1)
+            if isRemaining { line.strokeStart = travelledFraction }
             line.lineWidth = 6
+            line.lineJoin = .round
             return line
         }
     }
@@ -1209,16 +1238,16 @@ private struct Satellite: UIViewRepresentable {
         if state.route !== route {
             state.resetRouteFollow()
             state.route = route
-            map.removeOverlays(map.overlays)
-            if let route {
+            state.replaceRouteLines(on: map, with: route, fraction: guidance?.travelledFraction ?? 0)
+            if route != nil {
                 if startingNavigation {
                     state.following = true
                     state.manuallyExploring = false
                 }
-                map.addOverlay(route.polyline, level: .aboveLabels)
                 state.lastCenter = nil
             }
         }
+        state.updateRouteProgress(on: map, fraction: guidance?.travelledFraction ?? 0)
         let recentering = state.lastRequest != recenterRequest
         if recentering {
             state.lastRequest = recenterRequest
@@ -1384,6 +1413,11 @@ private struct Guidance {
         }
     }
 
+    var travelledFraction: CGFloat {
+        guard length > 0 else { return 0 }
+        return arrived ? 1 : CGFloat(min(1, max(0, progress / length)))
+    }
+
     var cameraProgress: (distance: Double, timestamp: Date)? {
         guard !offRoute, let lastFix, !segments.isEmpty else { return nil }
         return (progress, lastFix.timestamp)
@@ -1501,6 +1535,12 @@ struct TripPoint: Codable {
     }
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+private extension CLLocationCoordinate2D {
+    var displayCoordinates: String {
+        String(format: "%.5f, %.5f", latitude, longitude)
     }
 }
 

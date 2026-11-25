@@ -124,11 +124,27 @@ jobs:
             -exportPath $RUNNER_TEMP/export \
             -exportOptionsPlist $RUNNER_TEMP/ExportOptions.plist
 
-      - name: Enviar IPA como artifact
-        uses: actions/upload-artifact@v4
+      - name: Verificar e nomear o IPA
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ipas=("$RUNNER_TEMP"/export/*.ipa)
+          test "${#ipas[@]}" -eq 1
+          unzip -tq "${ipas[0]}"
+          unzip -Z1 "${ipas[0]}" | grep -E '^Payload/[^/]+[.]app/_CodeSignature/CodeResources
+
+      - name: Limpar keychain
+        if: always()
+        run: security delete-keychain "$KEYCHAIN_PATH" || true
+
+          cp "${ipas[0]}" "$RUNNER_TEMP/Overlane.ipa"
+
+      - name: Enviar o IPA para download direto
+        uses: actions/upload-artifact@v7
         with:
-          name: MapApp-ipa
-          path: ${{ runner.temp }}/export/*.ipa
+          path: ${{ runner.temp }}/Overlane.ipa
+          archive: false
+          if-no-files-found: error
           retention-days: 7
 
       - name: Limpar keychain
