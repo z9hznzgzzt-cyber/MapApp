@@ -797,6 +797,43 @@ struct Satellite: UIViewRepresentable {
         var visibility = false
         var origin: CLLocationCoordinate2D?
         var onVisibility: ((Bool) -> Void)?
+        private var cameraTask: Task<Void, Never>?
+        private var previousInteraction: (scroll: Bool, enabled: Bool)?
+        private var lastMapMovement = Date.distantPast
+
+        var isPositioning: Bool { previousInteraction != nil }
+
+        func interruptMovement(on map: MKMapView, thenSet camera: MKMapCamera) {
+            cameraTask?.cancel()
+            if previousInteraction == nil {
+                previousInteraction = (map.isScrollEnabled, map.isUserInteractionEnabled)
+            }
+            map.isUserInteractionEnabled = false
+            map.isScrollEnabled = false
+            map.setCamera(camera, animated: false)
+
+            // Let pending callbacks from MapKit's gesture deceleration drain before
+            // anchoring the camera again and accepting new gestures.
+            let started = Date()
+            lastMapMovement = started
+            cameraTask = Task { @MainActor [weak self, weak map] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
+                    guard let self, let map, let previous = self.previousInteraction else { return }
+                    let now = Date()
+                    guard now.timeIntervalSince(self.lastMapMovement) >= 0.15 ||
+                          now.timeIntervalSince(started) >= 0.65 else { continue }
+
+                    map.setCamera(camera, animated: false)
+                    map.isScrollEnabled = previous.scroll
+                    map.isUserInteractionEnabled = previous.enabled
+                    self.previousInteraction = nil
+                    self.cameraTask = nil
+                    self.updateVisibility(map)
+                    return
+                }
+            }
+        }
 
         func location(in map: MKMapView, fallback: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
             guard let location = map.userLocation.location,
@@ -820,11 +857,14 @@ struct Satellite: UIViewRepresentable {
         }
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+            if isPositioning { lastMapMovement = Date() }
             updateVisibility(mapView)
         }
 
         @objc func dragged(_ gesture: UIPanGestureRecognizer) {
-            if gesture.state == .began { following = false; manuallyExploring = true }
+            guard gesture.state == .began, !isPositioning else { return }
+            following = false
+            manuallyExploring = true
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -923,12 +963,12 @@ struct Satellite: UIViewRepresentable {
         if let pin = state.pin, pin.title != (pinTitle ?? place?.name) {
             pin.title = pinTitle ?? place?.name
         }
+        let startingNavigation = state.route == nil && route != nil
         if state.route !== route {
-            let wasNavigating = state.route != nil
             state.route = route
             map.removeOverlays(map.overlays)
             if let route {
-                if !wasNavigating {
+                if startingNavigation {
                     state.following = true
                     state.manuallyExploring = false
                 }
@@ -944,19 +984,29 @@ struct Satellite: UIViewRepresentable {
             state.lastCenter = nil
         }
 
+        let takesCameraControl = recentering || startingNavigation || (changedTarget && route == nil)
         if state.following {
             let target = state.location(in: map, fallback: origin)
             let center = CLLocation(latitude: target.latitude, longitude: target.longitude)
             let repositioning = state.lastCenter == nil || marginsChanged
-            if repositioning || state.lastCenter.map({ center.distance(from: $0) >= 2 }) == true {
+            let moved = state.lastCenter.map { center.distance(from: $0) >= 2 } ?? false
+            if takesCameraControl || (!state.isPositioning && (repositioning || moved)) {
                 state.lastCenter = center
                 let heading = route == nil ? 0 : (course >= 0 ? course : (repositioning ? 0 : map.camera.heading))
                 let camera = MKMapCamera(lookingAtCenter: target, fromDistance: route == nil ? 750 : 370,
                                          pitch: 55, heading: heading)
-                map.setCamera(camera, animated: !repositioning)
+                if takesCameraControl {
+                    state.interruptMovement(on: map, thenSet: camera)
+                } else {
+                    map.setCamera(camera, animated: !repositioning)
+                }
             }
-        } else if let selectedPlace, changedTarget || (marginsChanged && !state.manuallyExploring) {
-            map.setCamera(camera(at: selectedPlace), animated: false)
+        } else if let selectedPlace {
+            if changedTarget {
+                state.interruptMovement(on: map, thenSet: camera(at: selectedPlace))
+            } else if marginsChanged && !state.manuallyExploring && !state.isPositioning {
+                map.setCamera(camera(at: selectedPlace), animated: false)
+            }
         }
         state.updateVisibility(map)
     }
