@@ -7,7 +7,7 @@ final class MapTests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 50))
         search.tap()
         search.typeText("Apple Park Cupertino")
-        let result = app.buttons.matching(identifier: "search-result").first
+        let result = app.buttons.matching(identifier: "search-result").firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 40))
         result.tap()
         let go = app.buttons["Ir"]
@@ -18,7 +18,7 @@ final class MapTests: XCTestCase {
         stop.tap()
         app.buttons["Fechar local selecionado"].tap()
         search.tap()
-        let recent = app.buttons.matching(identifier: "recent-destination").first
+        let recent = app.buttons.matching(identifier: "recent-destination").firstMatch
         XCTAssertTrue(recent.waitForExistence(timeout: 10))
         recent.tap()
         XCTAssertTrue(stop.waitForExistence(timeout: 45))
