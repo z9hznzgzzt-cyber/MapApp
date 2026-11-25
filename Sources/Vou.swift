@@ -342,7 +342,7 @@ struct Explorer: View {
                             let destination = entry.item
                             selectedHistoryID = entry.id
                             place = destination
-                            focusMap(.place)
+                            focusMap(.place(destination.placemark.coordinate))
                             panelExpanded = false
                             editing = false
                             restore(destination)
@@ -361,7 +361,7 @@ struct Explorer: View {
                                         waitingForSearch = false
                                         panelExpanded = false
                                         place = item
-                                        focusMap(.place)
+                                        focusMap(.place(item.placemark.coordinate))
                                         results = []
                                         editing = false
                                     } label: {
@@ -510,7 +510,7 @@ struct Explorer: View {
         let pin = MKMapItem(placemark: MKPlacemark(coordinate: point))
         pin.name = feature?.title ?? "Pino marcado"
         place = pin
-        focusMap(.place)
+        focusMap(.place(point))
         if let feature {
             MKMapItemRequest(mapFeatureAnnotation: feature).getMapItem { item, _ in
                 guard ticket == generation, place === pin, directions == nil, route == nil,
@@ -614,7 +614,7 @@ struct Explorer: View {
         let item = entry.item
         selectedHistoryID = entry.id
         place = item
-        focusMap(.place)
+        focusMap(.place(entry.point.coordinate))
         navigate(to: item)
     }
 
@@ -895,7 +895,15 @@ private struct SearchResultRow: View {
 }
 
 private struct MapFocusRequest {
-    enum Target: Equatable { case location, place }
+    enum Target {
+        case location
+        case place(CLLocationCoordinate2D)
+
+        var placeCoordinate: CLLocationCoordinate2D? {
+            if case let .place(coordinate) = self { return coordinate }
+            return nil
+        }
+    }
     let id = UUID()
     let target: Target
 }
@@ -1195,7 +1203,7 @@ private struct Satellite: UIViewRepresentable {
     }
 
     private func requestedCamera() -> MKMapCamera {
-        if focus == .place, let place { return camera(at: place.placemark.coordinate) }
+        if let target = focus.placeCoordinate, place != nil { return camera(at: target) }
         if route != nil {
             let routeHeading: CLLocationDirection?
             if let guidance, let sample = guidance.cameraProgress {
@@ -1234,7 +1242,7 @@ private struct Satellite: UIViewRepresentable {
             state.pin = nil
             if let place {
                 let pin = MKPointAnnotation()
-                pin.coordinate = place.placemark.coordinate
+                pin.coordinate = focus.placeCoordinate ?? place.placemark.coordinate
                 pin.title = place.name
                 state.pin = pin
                 map.addAnnotation(pin)
@@ -1258,18 +1266,21 @@ private struct Satellite: UIViewRepresentable {
 
         if firstUpdate {
             state.isFirstUpdate = false
-            state.following = focus == .location
             state.anchorCamera(on: map, to: requestedCamera())
-            if focus == .location, route != nil {
-                state.routeProgressAtLocationFocus = guidance?.cameraProgress?.distance ?? -Double.infinity
+            if case .location = focus {
+                state.following = true
+                if route != nil {
+                    state.routeProgressAtLocationFocus = guidance?.cameraProgress?.distance ?? -Double.infinity
+                }
             }
         } else if changedTarget && route == nil && place == nil {
             state.following = true
             state.manuallyExploring = false
             state.anchorCamera(on: map, to: camera(at: origin))
-        } else if route == nil && !state.following && !state.manuallyExploring,
-                  let selectedPlace, changedTarget || marginsChanged {
-            map.setCamera(camera(at: selectedPlace), animated: false)
+        } else if marginsChanged, route == nil, place != nil, !state.manuallyExploring,
+                  let target = focus.placeCoordinate,
+                  MKMapPoint(map.camera.centerCoordinate).distance(to: MKMapPoint(target)) > 1 {
+            map.setCenter(target, animated: false)
         }
 
         if !firstUpdate, state.following, route != nil,
