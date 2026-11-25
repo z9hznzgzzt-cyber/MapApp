@@ -924,6 +924,7 @@ private struct Satellite: UIViewRepresentable {
         var following = false
         var isFirstUpdate = true
         var routeProgressAtLocationFocus: Double?
+        private var locationAnchor: CLLocation?
         var showingTraffic: Bool?
         var manuallyExploring = false
         var visibility = false
@@ -948,6 +949,22 @@ private struct Satellite: UIViewRepresentable {
             let started: CFTimeInterval
             let duration: CFTimeInterval
         }
+        func anchorCamera(on map: MKMapView, to camera: MKMapCamera) {
+            let target = camera.centerCoordinate
+            map.setCamera(camera, animated: false)
+            map.setCenter(target, animated: false)
+            locationAnchor = CLLocation(latitude: target.latitude, longitude: target.longitude)
+        }
+
+        func followLocation(on map: MKMapView, to camera: MKMapCamera) {
+            guard !touchingMap else { return }
+            let point = camera.centerCoordinate
+            let target = CLLocation(latitude: point.latitude, longitude: point.longitude)
+            guard locationAnchor.map({ target.distance(from: $0) >= 5 }) ?? true else { return }
+            locationAnchor = target
+            map.setCamera(camera, animated: true)
+        }
+
         func stopRouteTransition() {
             routeDisplayLink?.invalidate()
             routeDisplayLink = nil
@@ -1016,7 +1033,6 @@ private struct Satellite: UIViewRepresentable {
                     following = false
                     routeProgressAtLocationFocus = nil
                     manuallyExploring = true
-                    if map.userTrackingMode != .none { map.setUserTrackingMode(.none, animated: false) }
                     updateVisibility(map)
                 }
             } else if manuallyExploring {
@@ -1200,10 +1216,7 @@ private struct Satellite: UIViewRepresentable {
         }
         let firstUpdate = state.isFirstUpdate
         let endingNavigation = state.route != nil && route == nil
-        if endingNavigation {
-            state.following = false
-            map.setUserTrackingMode(.none, animated: false)
-        }
+        if endingNavigation { state.following = false }
         if state.route !== route {
             state.resetRouteFollow()
             if !firstUpdate, state.routeProgressAtLocationFocus != nil {
@@ -1217,15 +1230,14 @@ private struct Satellite: UIViewRepresentable {
         if firstUpdate {
             state.isFirstUpdate = false
             state.following = focus == .location
-            map.setCamera(requestedCamera(), animated: false)
-            if focus == .location {
-                if route != nil { state.routeProgressAtLocationFocus = guidance?.cameraProgress?.distance ?? -Double.infinity }
-                map.setUserTrackingMode(.follow, animated: false)
+            state.anchorCamera(on: map, to: requestedCamera())
+            if focus == .location, route != nil {
+                state.routeProgressAtLocationFocus = guidance?.cameraProgress?.distance ?? -Double.infinity
             }
         } else if changedTarget && route == nil && place == nil {
             state.following = true
             state.manuallyExploring = false
-            map.setUserTrackingMode(.follow, animated: false)
+            state.anchorCamera(on: map, to: camera(at: origin))
         } else if route == nil && !state.following && !state.manuallyExploring,
                   let selectedPlace, changedTarget || marginsChanged {
             map.setCamera(camera(at: selectedPlace), animated: false)
@@ -1243,7 +1255,6 @@ private struct Satellite: UIViewRepresentable {
                    let pose = guidance.cameraPose(at: sample.distance),
                    position.distance(to: MKMapPoint(pose.coordinate)) <= 12 {
                     state.routeProgressAtLocationFocus = nil
-                    map.setUserTrackingMode(.none, animated: false)
                 }
             }
             if state.routeProgressAtLocationFocus == nil {
@@ -1251,6 +1262,9 @@ private struct Satellite: UIViewRepresentable {
             }
         } else if route != nil && guidance?.cameraProgress == nil {
             state.stopRouteTransition()
+        }
+        if !firstUpdate, state.following, route == nil || state.routeProgressAtLocationFocus != nil {
+            state.followLocation(on: map, to: requestedCamera())
         }
         state.updateVisibility(map)
     }
