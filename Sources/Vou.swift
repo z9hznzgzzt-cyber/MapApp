@@ -4,6 +4,7 @@ import CoreLocation
 import Network
 import Combine
 import AVFoundation
+import UIKit.UIGestureRecognizerSubclass
 
 @main
 struct VouApp: App {
@@ -135,7 +136,8 @@ struct Explorer: View {
         GeometryReader { bounds in
         ZStack(alignment: .bottom) {
         Satellite(origin: fix.coordinate, course: fix.speed > 1 ? fix.course : -1, place: place, route: route,
-                  pinTitle: pinTitle, showTrafficLayer: showTrafficLayer, attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10, recenterRequest: recenterRequest, onRecenterVisibility: { showRecenter = $0 }, onPick: pickOnMap)
+                  pinTitle: pinTitle, showTrafficLayer: showTrafficLayer, attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10, recenterRequest: recenterRequest, onRecenterVisibility: { showRecenter = $0 },
+                  onAutomaticRecenter: { recenterRequest += 1 }, onPick: pickOnMap)
             .ignoresSafeArea(.container, edges: [.top, .bottom])
             .sheet(isPresented: $showsSettings) { NavigationSettings() }
             .onChange(of: speechEnabled) { enabled in
@@ -782,29 +784,71 @@ struct Satellite: UIViewRepresentable {
     let attributionInset: CGFloat
     let recenterRequest: Int
     let onRecenterVisibility: (Bool) -> Void
+    let onAutomaticRecenter: () -> Void
     let onPick: (CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void
 
-    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, MKMapViewDelegate {
         var onPick: ((CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void)?
         var pin: MKPointAnnotation?
         var place: MKMapItem?
         var route: TripRoute?
         var lastCenter: CLLocation?
-        var following = true
+        var following = false
         var lastRequest = 0
         var showingTraffic: Bool?
         var manuallyExploring = false
         var visibility = false
         var origin: CLLocationCoordinate2D?
         var onVisibility: ((Bool) -> Void)?
+        var onAutomaticRecenter: (() -> Void)?
+        private var automaticReturn: Task<Void, Never>?
+        private var touchingMap = false
+        private var followAnimationStarted: TimeInterval?
         private var cameraTask: Task<Void, Never>?
         private var previousInteraction: (scroll: Bool, enabled: Bool)?
         private var lastMapMovement = Date.distantPast
 
         var isPositioning: Bool { previousInteraction != nil }
 
+        func animateFollow(on map: MKMapView, to camera: MKMapCamera) -> Bool {
+            guard !touchingMap, !isPositioning else { return false }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let started = followAnimationStarted, now - started < 1.2 { return false }
+            followAnimationStarted = now
+            map.setCamera(camera, animated: true)
+            return true
+        }
+
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            if animated { followAnimationStarted = nil }
+        }
+
+        func observeTouch(in map: MKMapView, touching: Bool, moved: Bool) {
+            touchingMap = touching
+            automaticReturn?.cancel()
+            automaticReturn = nil
+
+            if touching {
+                if moved && !isPositioning {
+                    following = false
+                    manuallyExploring = true
+                    updateVisibility(map)
+                }
+            } else if route != nil && manuallyExploring {
+                automaticReturn = Task { @MainActor [weak self, weak map] in
+                    do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
+                    guard let self, self.route != nil, self.manuallyExploring, !self.touchingMap,
+                          map?.window?.windowScene?.activationState == .foregroundActive else { return }
+                    self.onAutomaticRecenter?()
+                }
+            }
+        }
+
         func interruptMovement(on map: MKMapView, thenSet camera: MKMapCamera) {
             cameraTask?.cancel()
+            automaticReturn?.cancel()
+            automaticReturn = nil
+            followAnimationStarted = nil
             if previousInteraction == nil {
                 previousInteraction = (map.isScrollEnabled, map.isUserInteractionEnabled)
             }
@@ -843,11 +887,15 @@ struct Satellite: UIViewRepresentable {
         }
 
         func updateVisibility(_ map: MKMapView) {
-            guard let origin else { return }
-            let point = map.convert(location(in: map, fallback: origin), toPointTo: map)
-            let center = map.convert(map.camera.centerCoordinate, toPointTo: map)
-            let offset = hypot(point.x - center.x, point.y - center.y)
-            let visible = manuallyExploring && !following && offset > (visibility ? 10 : 20)
+            let visible: Bool
+            if manuallyExploring && !following, let origin {
+                let point = map.convert(location(in: map, fallback: origin), toPointTo: map)
+                let center = map.convert(map.camera.centerCoordinate, toPointTo: map)
+                let offset = hypot(point.x - center.x, point.y - center.y)
+                visible = offset > (visibility ? 10 : 20)
+            } else {
+                visible = false
+            }
             guard visible != visibility else { return }
             visibility = visible
             DispatchQueue.main.async { [weak self] in
@@ -861,14 +909,6 @@ struct Satellite: UIViewRepresentable {
             updateVisibility(mapView)
         }
 
-        @objc func dragged(_ gesture: UIPanGestureRecognizer) {
-            guard gesture.state == .began, !isPositioning else { return }
-            following = false
-            manuallyExploring = true
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
 
         func mapView(_ mapView: MKMapView, didSelect annotation: MKAnnotation) {
             guard route == nil, let feature = annotation as? MKMapFeatureAnnotation else { return }
@@ -895,10 +935,15 @@ struct Satellite: UIViewRepresentable {
         let map = MKMapView()
         updateMapStyle(map, state: context.coordinator)
         map.showsUserLocation = true
-        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.dragged(_:)))
-        pan.delegate = context.coordinator
-        pan.cancelsTouchesInView = false
-        map.addGestureRecognizer(pan)
+        let touchObserver = MapTouchObserver(target: nil, action: nil)
+        touchObserver.cancelsTouchesInView = false
+        touchObserver.delaysTouchesBegan = false
+        touchObserver.delaysTouchesEnded = false
+        touchObserver.onChange = { [weak coordinator = context.coordinator, weak map] touching, moved in
+            guard let map else { return }
+            coordinator?.observeTouch(in: map, touching: touching, moved: moved)
+        }
+        map.addGestureRecognizer(touchObserver)
         map.delegate = context.coordinator
         map.selectableMapFeatures = [.pointsOfInterest]
         map.addGestureRecognizer(UILongPressGestureRecognizer(target: context.coordinator,
@@ -936,6 +981,7 @@ struct Satellite: UIViewRepresentable {
             map.layoutIfNeeded()
         }
         state.onVisibility = onRecenterVisibility
+        state.onAutomaticRecenter = onAutomaticRecenter
         state.origin = origin
         state.onPick = onPick
         let previousPlace = state.place?.placemark.coordinate
@@ -964,6 +1010,8 @@ struct Satellite: UIViewRepresentable {
             pin.title = pinTitle ?? place?.name
         }
         let startingNavigation = state.route == nil && route != nil
+        let endingNavigation = state.route != nil && route == nil
+        if endingNavigation && !changedTarget { state.following = false }
         if state.route !== route {
             state.route = route
             map.removeOverlays(map.overlays)
@@ -988,17 +1036,16 @@ struct Satellite: UIViewRepresentable {
         if state.following {
             let target = state.location(in: map, fallback: origin)
             let center = CLLocation(latitude: target.latitude, longitude: target.longitude)
-            let repositioning = state.lastCenter == nil || marginsChanged
-            let moved = state.lastCenter.map { center.distance(from: $0) >= 2 } ?? false
-            if takesCameraControl || (!state.isPositioning && (repositioning || moved)) {
-                state.lastCenter = center
-                let heading = route == nil ? 0 : (course >= 0 ? course : (repositioning ? 0 : map.camera.heading))
+            let moved = state.lastCenter.map { center.distance(from: $0) >= 2 } ?? true
+            if takesCameraControl || moved {
+                let heading = route == nil ? 0 : (course >= 0 ? course : (takesCameraControl ? 0 : map.camera.heading))
                 let camera = MKMapCamera(lookingAtCenter: target, fromDistance: route == nil ? 750 : 370,
                                          pitch: 55, heading: heading)
                 if takesCameraControl {
+                    state.lastCenter = center
                     state.interruptMovement(on: map, thenSet: camera)
-                } else {
-                    map.setCamera(camera, animated: !repositioning)
+                } else if state.animateFollow(on: map, to: camera) {
+                    state.lastCenter = center
                 }
             }
         } else if let selectedPlace {
@@ -1009,6 +1056,53 @@ struct Satellite: UIViewRepresentable {
             }
         }
         state.updateVisibility(map)
+    }
+}
+
+// Observes touches before a drag is recognized without competing with MapKit's gestures.
+private final class MapTouchObserver: UIGestureRecognizer {
+    var onChange: ((Bool, Bool) -> Void)?
+    private var startPoints: [UITouch: CGPoint] = [:]
+    private var moved = false
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        for touch in touches { startPoints[touch] = touch.location(in: view) }
+        onChange?(true, moved)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard !moved else { return }
+        moved = touches.contains { touch in
+            guard let start = startPoints[touch] else { return false }
+            let point = touch.location(in: view)
+            return hypot(point.x - start.x, point.y - start.y) >= 3
+        }
+        if moved { onChange?(true, true) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        finish(touches)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        finish(touches)
+    }
+
+    override func reset() {
+        if !startPoints.isEmpty { onChange?(false, moved) }
+        startPoints.removeAll()
+        moved = false
+        super.reset()
+    }
+
+    private func finish(_ touches: Set<UITouch>) {
+        for touch in touches { startPoints.removeValue(forKey: touch) }
+        guard startPoints.isEmpty else { return }
+        onChange?(false, moved)
+        state = .failed
     }
 }
 
