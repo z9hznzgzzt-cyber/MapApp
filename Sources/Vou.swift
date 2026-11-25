@@ -112,6 +112,7 @@ struct Explorer: View {
     @State private var guidance: Guidance?
     @State private var nextReroute = Date.distantPast
     @State private var geocoder: CLGeocoder?
+    @State private var selectedStyle: MKIconStyle?
     @State private var pinTitle: String?
     @State private var pinDetails: String?
     @State private var panelExpanded = false
@@ -173,7 +174,7 @@ struct Explorer: View {
                         if showRecenter { locationButton.padding(.trailing, 16) }
                         tripFooter(trip, guide)
                     }.padding(.bottom, 4)
-                } else if let place, !panelExpanded {
+                } else if let place {
                     VStack(alignment: .trailing, spacing: 10) {
                         if showRecenter { locationButton.padding(.trailing, 16) }
                         placeCard(place)
@@ -207,8 +208,12 @@ struct Explorer: View {
         let address = [pinTitle, pinDetails].compactMap { $0 }.joined(separator: ", ")
         return VStack(spacing: 12) {
             ZStack(alignment: .topTrailing) {
-                Image(systemName: info.icon).font(.title).foregroundStyle(.white)
-                    .frame(width: 58, height: 58).background(Color.purple, in: Circle())
+                Group {
+                    if let style = selectedStyle {
+                        Image(uiImage: style.image).renderingMode(.template).resizable().scaledToFit().frame(width: 32, height: 32)
+                    } else { Image(systemName: info.icon).font(.title) }
+                }.foregroundStyle(.white)
+                    .frame(width: 58, height: 58).background(selectedStyle.map { Color($0.backgroundColor) } ?? item.categoryColor, in: Circle())
                     .frame(maxWidth: .infinity).accessibilityHidden(true)
                 Button {
                     editing = false
@@ -275,7 +280,7 @@ struct Explorer: View {
                                         SearchResultRow(item: item, origin: fix)
                                             .frame(minHeight: 44)
                                             .contentShape(Rectangle())
-                                    }.buttonStyle(.plain)
+                                    }.buttonStyle(.plain).accessibilityIdentifier("search-result")
                                 }
                             }
                         }.frame(maxHeight: max(80, height * 0.36))
@@ -294,6 +299,7 @@ struct Explorer: View {
                                         Text(entry.name).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                             .contentShape(Rectangle())
                                     }.buttonStyle(.plain)
+                                    .accessibilityIdentifier("recent-destination")
                                     .swipeActions(edge: .trailing) {
                                         Button(role: .destructive) {
                                             removeFromHistory(entry)
@@ -317,7 +323,7 @@ struct Explorer: View {
             Color.clear.mapGlass(RoundedRectangle(cornerRadius: 30)).allowsHitTesting(false)
         }
         .onChange(of: editing) { focused in
-            if focused { panelExpanded = true }
+            if focused && place == nil && route == nil { panelExpanded = true }
         }
     }
 
@@ -326,6 +332,7 @@ struct Explorer: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                 TextField("Buscar no mapa", text: Binding(get: { query }, set: {
+                    guard place == nil, route == nil, query != $0 else { return }
                     query = $0
                     lookup()
                 })).focused($editing).submitLabel(.search).onSubmit { editing = false }
@@ -400,6 +407,7 @@ struct Explorer: View {
         query = ""
         results = []
         clearPinAddress()
+        selectedStyle = feature?.iconStyle
         let pin = MKMapItem(placemark: MKPlacemark(coordinate: point))
         pin.name = feature?.title ?? "Pino marcado"
         place = pin
@@ -433,6 +441,7 @@ struct Explorer: View {
     }
 
     private func clearPinAddress() {
+        selectedStyle = nil
         geocoder?.cancelGeocode()
         geocoder = nil
         pinTitle = nil
@@ -590,6 +599,19 @@ struct Explorer: View {
 }
 
 private extension MKMapItem {
+    var categoryColor: Color {
+        switch pointOfInterestCategory {
+        case .restaurant, .bakery, .cafe, .brewery, .foodMarket: return .orange
+        case .park, .nationalPark, .fitnessCenter: return .green
+        case .hospital, .pharmacy: return .red
+        case .beach, .airport, .parking, .publicTransport: return .blue
+        case .museum, .movieTheater, .nightlife: return .purple
+        case .hotel, .store: return .indigo
+        case .bank, .atm: return .teal
+        default: return .gray
+        }
+    }
+
     var displayCategory: (name: String, icon: String) {
         switch pointOfInterestCategory {
         case .restaurant: return ("Restaurante", "fork.knife")
@@ -638,7 +660,7 @@ private struct SearchResultRow: View {
         let distance = meters < 1000 ? "\(Int(meters.rounded())) m" :
             String(format: "%.1f km", locale: Locale.current, meters / 1000)
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: info.icon).frame(width: 26).accessibilityHidden(true)
+            Image(systemName: info.icon).foregroundStyle(item.categoryColor).frame(width: 26).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name ?? "Local").bold()
                 if let address = item.placemark.title {
