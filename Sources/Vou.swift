@@ -1044,6 +1044,7 @@ private struct Satellite: UIViewRepresentable {
         private var navigationViewport: CGRect = .null
         private var navigationBottomInset: CGFloat = 0
         var navigationControlsInset: CGFloat = 0
+        private var lastFramingSample: CFTimeInterval = 0
 
         func stopNavigationCamera() {
             navigationLink?.invalidate()
@@ -1063,28 +1064,39 @@ private struct Satellite: UIViewRepresentable {
 
         private func showNavigationPose(_ pose: NavigationPose, on map: MKMapView) {
             let camera = map.camera
-            let projectedAnchor = map.convert(userScreenPoint(in: map), toCoordinateFrom: map)
             camera.centerCoordinate = pose.point.coordinate
             camera.pitch = Satellite.navigationPitch
             camera.centerCoordinateDistance = Satellite.navigationDistance
-            if CLLocationCoordinate2DIsValid(projectedAnchor) {
-                let currentCenter = MKMapPoint(map.camera.centerCoordinate)
-                let anchor = MKMapPoint(projectedAnchor)
-                let world = MKMapRect.world.size.width
-                let dx = (currentCenter.x - anchor.x + world * 1.5).truncatingRemainder(dividingBy: world) - world / 2
-                let dy = currentCenter.y - anchor.y
-                let rotation = (pose.heading - map.camera.heading) * .pi / 180
-                let offsetX = dx * cos(rotation) - dy * sin(rotation)
-                let offsetY = dx * sin(rotation) + dy * cos(rotation)
-                if hypot(offsetX, offsetY) <= MKMapPointsPerMeterAtLatitude(pose.point.coordinate.latitude) * 2000 {
-                    let x = (pose.point.x + offsetX + world).truncatingRemainder(dividingBy: world)
-                    let y = max(0, min(world, pose.point.y + offsetY))
-                    camera.centerCoordinate = MKMapPoint(x: x, y: y).coordinate
-                }
-            }
             camera.heading = pose.heading
+            frameLocation(camera, on: map)
             map.setCamera(camera, animated: false)
             navigationPose = pose
+
+            guard let location = map.userLocation.location else { return }
+            let dot = map.convert(location.coordinate, toPointTo: map)
+            let viewport = map.bounds.inset(by: UIEdgeInsets(top: 16, left: 12,
+                                                            bottom: navigationControlsInset + 12, right: 12))
+            guard !viewport.isEmpty else { return }
+            let offset = navigationFramingOffset ?? 0
+            if !viewport.contains(dot) {
+                // A GPS update during a turn can move the dot farther than the interpolated camera.
+                camera.centerCoordinate = location.coordinate
+                map.setCamera(camera, animated: false)
+                navigationPose = NavigationPose(point: MKMapPoint(location.coordinate), heading: pose.heading)
+                navigationFramingOffset = offset * 0.6
+                stopNavigationCamera()
+                return
+            }
+
+            let now = CACurrentMediaTime()
+            guard now - lastFramingSample >= 0.25 else { return }
+            lastFramingSample = now
+            let error = userScreenPoint(in: map).y - dot.y
+            if abs(error) > 18 {
+                let distance = camera.centerCoordinateDistance
+                let correction = max(-1.5, min(1.5, Double(error / viewport.height) * distance * 0.18))
+                navigationFramingOffset = max(0, min(distance * 0.28, offset + correction))
+            }
         }
 
         @objc private func animateNavigationCamera(_ link: CADisplayLink) {
@@ -1118,7 +1130,8 @@ private struct Satellite: UIViewRepresentable {
         private func userScreenPoint(in map: MKMapView) -> CGPoint {
             let inset = route == nil ? map.layoutMargins.bottom : navigationControlsInset
             let lowerLimit = map.bounds.maxY - inset - 12
-            let y = max(map.bounds.midY, min(map.bounds.minY + map.bounds.height * 0.8, lowerLimit))
+            let fraction: CGFloat = route == nil ? 0.8 : 0.75
+            let y = max(map.bounds.midY, min(map.bounds.minY + map.bounds.height * fraction, lowerLimit))
             return CGPoint(x: map.bounds.midX, y: y)
         }
 
@@ -1126,24 +1139,25 @@ private struct Satellite: UIViewRepresentable {
             guard !map.bounds.isEmpty else { return }
 
             let distance = camera.centerCoordinateDistance
-            let currentCamera = map.camera
-            let screenCenter = map.convert(currentCamera.centerCoordinate, toPointTo: map)
-            let lowerPoint = CGPoint(x: screenCenter.x, y: userScreenPoint(in: map).y)
             if navigationViewport != map.bounds || abs(navigationBottomInset - navigationControlsInset) > 1 {
                 navigationViewport = map.bounds
                 navigationBottomInset = navigationControlsInset
                 navigationFramingOffset = nil
             }
             var offset = route == nil ? distance * 0.34 : navigationFramingOffset ?? distance * 0.15
-            if (route == nil || navigationFramingOffset == nil),
-               map.bounds.contains(screenCenter), map.bounds.contains(lowerPoint), lowerPoint.y > screenCenter.y,
-               abs(currentCamera.centerCoordinateDistance - distance) < distance * 0.15,
-               abs(currentCamera.pitch - camera.pitch) < 6 {
-                let targetBelowCenter = map.convert(lowerPoint, toCoordinateFrom: map)
-                if CLLocationCoordinate2DIsValid(targetBelowCenter) {
-                    let projected = MKMapPoint(currentCamera.centerCoordinate).distance(to: MKMapPoint(targetBelowCenter))
-                    let maxOffset = distance * (route == nil ? 0.7 : 0.35)
-                    if (distance * 0.04...maxOffset).contains(projected) { offset = projected }
+            if route == nil || navigationFramingOffset == nil {
+                let currentCamera = map.camera
+                let screenCenter = map.convert(currentCamera.centerCoordinate, toPointTo: map)
+                let lowerPoint = userScreenPoint(in: map)
+                if map.bounds.contains(screenCenter), map.bounds.contains(lowerPoint), lowerPoint.y > screenCenter.y,
+                   abs(currentCamera.centerCoordinateDistance - distance) < distance * 0.15,
+                   abs(currentCamera.pitch - camera.pitch) < 6 {
+                    let targetBelowCenter = map.convert(lowerPoint, toCoordinateFrom: map)
+                    if CLLocationCoordinate2DIsValid(targetBelowCenter) {
+                        let projected = MKMapPoint(currentCamera.centerCoordinate).distance(to: MKMapPoint(targetBelowCenter))
+                        let maxOffset = distance * (route == nil ? 0.7 : 0.28)
+                        if (distance * 0.04...maxOffset).contains(projected) { offset = projected }
+                    }
                 }
             }
             if route != nil { navigationFramingOffset = offset }
@@ -1410,10 +1424,10 @@ private struct Satellite: UIViewRepresentable {
         let previousCamera = map.camera
         let configuration = MKHybridMapConfiguration(elevationStyle: .realistic)
         configuration.showsTraffic = showTrafficLayer
-        if ProcessInfo.processInfo.arguments.contains("-ui-motion-legacy") {
-            map.mapType = .hybridFlyover
-        } else {
+        if showTrafficLayer {
             map.preferredConfiguration = configuration
+        } else {
+            map.mapType = .hybridFlyover
         }
         if state.showingTraffic != nil { map.setCamera(previousCamera, animated: false) }
         state.showingTraffic = showTrafficLayer
