@@ -25,12 +25,12 @@ process = subprocess.Popen(command)
 try:
     start = time.monotonic()
     captures = []
-    for index in range(1, 7):
+    for index in range(1, 9):
         time.sleep(max(0, start + 5 * index - time.monotonic()))
         if process.poll() not in (None, 0):
             raise SystemExit(process.returncode)
         captures.append(subprocess.Popen([*prefix, "io", device, "screenshot", str(output / f"drive-{index}.png")]))
-    time.sleep(max(0, start + 32 - time.monotonic()))
+    time.sleep(max(0, start + 43 - time.monotonic()))
 finally:
     for path in (track, track.with_name("camera-motion.csv")):
         if path.exists():

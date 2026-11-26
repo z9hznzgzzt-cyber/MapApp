@@ -985,8 +985,8 @@ private struct Satellite: UIViewRepresentable {
     let guidance: Guidance?
     let focus: MapFocusRequest.Target
 
-    private static let navigationDistance: CLLocationDistance = 150
-    private static let navigationPitch: CGFloat = 60
+    private static let navigationDistance: CLLocationDistance = 200
+    private static let navigationPitch: CGFloat = 55
 
     private static func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
         MKMapCamera(lookingAtCenter: coordinate, fromDistance: navigationDistance,
@@ -1039,6 +1039,8 @@ private struct Satellite: UIViewRepresentable {
         private var navigationLink: CADisplayLink?
         private var navigationFramingOffset: Double?
         private var navigationViewport: CGRect = .null
+        private var navigationBottomInset: CGFloat = 0
+        private var lastFramingSample: CFTimeInterval = 0
 
         func stopNavigationCamera() {
             navigationLink?.invalidate()
@@ -1060,7 +1062,31 @@ private struct Satellite: UIViewRepresentable {
             let camera = Satellite.navigationCamera(at: pose.point.coordinate, heading: pose.heading)
             frameLocation(camera, on: map)
             map.setCamera(camera, animated: false)
+            map.setCenter(camera.centerCoordinate, animated: false)
             navigationPose = pose
+
+            let now = CACurrentMediaTime()
+            guard now - lastFramingSample >= 0.20,
+                  let location = map.userLocation.location else { return }
+            lastFramingSample = now
+            let dot = map.convert(location.coordinate, toPointTo: map)
+            let viewport = map.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: map.layoutMargins.bottom, right: 0))
+            let distance = camera.centerCoordinateDistance
+            let offset = navigationFramingOffset ?? 0
+            if !viewport.contains(dot) {
+                navigationFramingOffset = offset * 0.55
+                if offset > 1 {
+                    camera.centerCoordinate = pose.point.coordinate
+                    frameLocation(camera, on: map)
+                    map.setCenter(camera.centerCoordinate, animated: false)
+                }
+            } else {
+                let error = userScreenPoint(in: map).y - dot.y
+                if abs(error) > 18 {
+                    let correction = max(-2, min(2, Double(error / viewport.height) * distance * 0.2))
+                    navigationFramingOffset = max(0, min(distance * 0.35, offset + correction))
+                }
+            }
         }
 
         @objc private func animateNavigationCamera(_ link: CADisplayLink) {
@@ -1104,11 +1130,12 @@ private struct Satellite: UIViewRepresentable {
             let currentCamera = map.camera
             let screenCenter = map.convert(currentCamera.centerCoordinate, toPointTo: map)
             let lowerPoint = CGPoint(x: screenCenter.x, y: userScreenPoint(in: map).y)
-            if navigationViewport != map.bounds {
+            if navigationViewport != map.bounds || abs(navigationBottomInset - map.layoutMargins.bottom) > 1 {
                 navigationViewport = map.bounds
+                navigationBottomInset = map.layoutMargins.bottom
                 navigationFramingOffset = nil
             }
-            var offset = (route == nil ? nil : navigationFramingOffset) ?? distance * 0.34
+            var offset = route == nil ? distance * 0.34 : navigationFramingOffset ?? distance * 0.15
             if (route == nil || navigationFramingOffset == nil),
                map.bounds.contains(screenCenter), map.bounds.contains(lowerPoint), lowerPoint.y > screenCenter.y,
                abs(currentCamera.centerCoordinateDistance - distance) < distance * 0.15,
@@ -1116,7 +1143,8 @@ private struct Satellite: UIViewRepresentable {
                 let targetBelowCenter = map.convert(lowerPoint, toCoordinateFrom: map)
                 if CLLocationCoordinate2DIsValid(targetBelowCenter) {
                     let projected = MKMapPoint(currentCamera.centerCoordinate).distance(to: MKMapPoint(targetBelowCenter))
-                    if (distance * 0.04...distance).contains(projected) { offset = projected }
+                    let maxOffset = distance * (route == nil ? 0.7 : 0.35)
+                    if (distance * 0.04...maxOffset).contains(projected) { offset = projected }
                 }
             }
             if route != nil { navigationFramingOffset = offset }
@@ -1273,7 +1301,10 @@ private struct Satellite: UIViewRepresentable {
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
             let heading = mapView.camera.heading
-            if reportedHeading != heading {
+            let delta = reportedHeading.map {
+                abs((heading - $0 + 540).truncatingRemainder(dividingBy: 360) - 180)
+            }
+            if delta.map({ $0 >= 1 }) ?? true {
                 reportedHeading = heading
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.reportedHeading == heading else { return }
@@ -2011,7 +2042,7 @@ private final class MotionCameraProbe: NSObject {
         self.map = map
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let log = directory.appendingPathComponent("camera-motion.csv")
-        let header = "time,fixTime,lat,lon,course,speed,heading,camLat,camLon,x,y,width,height,bottom\n"
+        let header = "time,fixTime,lat,lon,course,speed,heading,camLat,camLon,x,y,width,height,bottom,pitch,distance\n"
         try? Data(header.utf8).write(to: log)
         out = try? FileHandle(forWritingTo: log)
         try? out?.seekToEnd()
@@ -2045,7 +2076,7 @@ private final class MotionCameraProbe: NSObject {
                    gps.coordinate.longitude, gps.course, gps.speed, camera.heading,
                    camera.centerCoordinate.latitude, camera.centerCoordinate.longitude, Double(dot.x),
                    Double(dot.y), Double(map.bounds.width), Double(map.bounds.height),
-                   Double(map.layoutMargins.bottom)]
+                   Double(map.layoutMargins.bottom), Double(camera.pitch), camera.centerCoordinateDistance]
         rows.append(row.map { String($0) }.joined(separator: ","))
         if rows.count >= 30 { flush() }
     }
