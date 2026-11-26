@@ -20,14 +20,22 @@ jobs:
       - name: Simular navegação em movimento
         run: |
           set -eu
-          xcrun simctl location "$DEVICE" set 37.3317,-122.0301
           xcrun simctl install "$DEVICE" build/Build/Products/Debug-iphonesimulator/MapApp.app
           xcrun simctl privacy "$DEVICE" grant location com.pedro.MapApp
-          xcrun simctl launch "$DEVICE" com.pedro.MapApp -ui-motion-probe
           container=$(xcrun simctl get_app_container "$DEVICE" com.pedro.MapApp data)
-          mkdir -p motion
-          python3 .github/scripts/drive-camera-simulator.py "$DEVICE" "$container"
-          python3 .github/scripts/analyze-camera-motion.py motion/camera-motion.csv
+          for mode in modern modern-wide legacy-wide; do
+            echo "SCENARIO $mode"
+            xcrun simctl terminate "$DEVICE" com.pedro.MapApp || true
+            rm -f "$container/Library/Caches/camera-track.json" "$container/Library/Caches/camera-motion.csv"
+            xcrun simctl location "$DEVICE" set 37.3317,-122.0301
+            args=(-ui-motion-probe)
+            if [[ "$mode" == *wide ]]; then args+=(-ui-motion-wide); fi
+            if [[ "$mode" == legacy* ]]; then args+=(-ui-motion-legacy); fi
+            xcrun simctl launch "$DEVICE" com.pedro.MapApp "${args[@]}"
+            mkdir -p "motion/$mode"
+            python3 .github/scripts/drive-camera-simulator.py "$DEVICE" "$container" "motion/$mode"
+            python3 .github/scripts/analyze-camera-motion.py "motion/$mode/camera-motion.csv"
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:

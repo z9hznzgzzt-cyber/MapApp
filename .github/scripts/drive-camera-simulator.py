@@ -5,8 +5,8 @@ import subprocess
 import sys
 import time
 
-device, container = sys.argv[1:]
-output = Path("motion")
+device, container, output = sys.argv[1:]
+output = Path(output)
 track = Path(container) / "Library/Caches/camera-track.json"
 for _ in range(100):
     if track.exists():
@@ -25,8 +25,8 @@ process = subprocess.Popen(command)
 try:
     start = time.monotonic()
     captures = []
-    for index in range(1, 9):
-        time.sleep(max(0, start + 5 * index - time.monotonic()))
+    for index in range(1, 6):
+        time.sleep(max(0, start + 7 * index - time.monotonic()))
         if process.poll() not in (None, 0):
             raise SystemExit(process.returncode)
         captures.append(subprocess.Popen([*prefix, "io", device, "screenshot", str(output / f"drive-{index}.png")]))

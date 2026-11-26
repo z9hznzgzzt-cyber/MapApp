@@ -985,8 +985,8 @@ private struct Satellite: UIViewRepresentable {
     let guidance: Guidance?
     let focus: MapFocusRequest.Target
 
-    private static let navigationDistance: CLLocationDistance = 200
-    private static let navigationPitch: CGFloat = 55
+    private static let navigationDistance: CLLocationDistance = ProcessInfo.processInfo.arguments.contains("-ui-motion-wide") ? 350 : 200
+    private static let navigationPitch: CGFloat = ProcessInfo.processInfo.arguments.contains("-ui-motion-wide") ? 45 : 55
 
     private static func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
         MKMapCamera(lookingAtCenter: coordinate, fromDistance: navigationDistance,
@@ -1394,12 +1394,12 @@ private struct Satellite: UIViewRepresentable {
     private func updateMapStyle(_ map: MKMapView, state: Coordinator) {
         guard state.showingTraffic != showTrafficLayer else { return }
         let previousCamera = map.camera
-        if showTrafficLayer {
-            let configuration = MKHybridMapConfiguration(elevationStyle: .realistic)
-            configuration.showsTraffic = true
-            map.preferredConfiguration = configuration
-        } else {
+        let configuration = MKHybridMapConfiguration(elevationStyle: .realistic)
+        configuration.showsTraffic = showTrafficLayer
+        if ProcessInfo.processInfo.arguments.contains("-ui-motion-legacy") {
             map.mapType = .hybridFlyover
+        } else {
+            map.preferredConfiguration = configuration
         }
         if state.showingTraffic != nil { map.setCamera(previousCamera, animated: false) }
         state.showingTraffic = showTrafficLayer
@@ -2042,7 +2042,7 @@ private final class MotionCameraProbe: NSObject {
         self.map = map
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let log = directory.appendingPathComponent("camera-motion.csv")
-        let header = "time,fixTime,lat,lon,course,speed,heading,camLat,camLon,x,y,width,height,bottom,pitch,distance\n"
+        let header = "time,fixTime,lat,lon,course,speed,heading,camLat,camLon,x,y,width,height,bottom,pitch,distance,centerX,centerY,nativeDotX,nativeDotY\n"
         try? Data(header.utf8).write(to: log)
         out = try? FileHandle(forWritingTo: log)
         try? out?.seekToEnd()
@@ -2072,11 +2072,16 @@ private final class MotionCameraProbe: NSObject {
         guard let map, let gps = map.userLocation.location, !map.bounds.isEmpty else { return }
         let dot = map.convert(gps.coordinate, toPointTo: map)
         let camera = map.camera
+        let center = map.convert(camera.centerCoordinate, toPointTo: map)
+        let nativeDot = map.view(for: map.userLocation).map {
+            $0.convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: map)
+        }
         let row = [link.timestamp, gps.timestamp.timeIntervalSince1970, gps.coordinate.latitude,
                    gps.coordinate.longitude, gps.course, gps.speed, camera.heading,
                    camera.centerCoordinate.latitude, camera.centerCoordinate.longitude, Double(dot.x),
                    Double(dot.y), Double(map.bounds.width), Double(map.bounds.height),
-                   Double(map.layoutMargins.bottom), Double(camera.pitch), camera.centerCoordinateDistance]
+                   Double(map.layoutMargins.bottom), Double(camera.pitch), camera.centerCoordinateDistance,
+                   Double(center.x), Double(center.y), Double(nativeDot?.x ?? .nan), Double(nativeDot?.y ?? .nan)]
         rows.append(row.map { String($0) }.joined(separator: ","))
         if rows.count >= 30 { flush() }
     }
