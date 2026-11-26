@@ -23,7 +23,7 @@ jobs:
           xcrun simctl install "$DEVICE" build/Build/Products/Debug-iphonesimulator/MapApp.app
           xcrun simctl privacy "$DEVICE" grant location com.pedro.MapApp
           container=$(xcrun simctl get_app_container "$DEVICE" com.pedro.MapApp data)
-          for mode in host host-center host-fixed; do
+          for mode in projected-anchor; do
             echo "SCENARIO $mode"
             xcrun simctl terminate "$DEVICE" com.pedro.MapApp || true
             rm -f "$container/Library/Caches/camera-track.json" "$container/Library/Caches/camera-motion.csv"
