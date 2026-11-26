@@ -176,6 +176,22 @@ struct Explorer: View {
                     }
                 }
                 .onAppear { TripRoute.purgeExpired() }
+                .task {
+                    guard ProcessInfo.processInfo.arguments.contains("-ui-motion-probe"), route == nil else { return }
+                    let trip = TripRoute(cameraFixture: [
+                        .init(latitude: 37.3317, longitude: -122.0301),
+                        .init(latitude: 37.3328, longitude: -122.0301),
+                        .init(latitude: 37.3328, longitude: -122.0286),
+                        .init(latitude: 37.3317, longitude: -122.0286),
+                        .init(latitude: 37.3317, longitude: -122.0266)
+                    ])
+                    place = trip.destination.item
+                    route = trip
+                    guidance = Guidance(route: trip)
+                    guidance?.update(fix)
+                    lastETARequest = Date()
+                    focusMap(.location)
+                }
                 .onDisappear {
                     voice.reset()
                     cancelTrafficETA()
@@ -1686,6 +1702,16 @@ final class TripRoute: Codable {
         geometry = Self.points(route.polyline)
         steps = route.steps.map { Step(instructions: $0.instructions, points: Self.points($0.polyline)) }
     }
+    init(cameraFixture: [CLLocationCoordinate2D]) {
+        let points = cameraFixture.map(TripPoint.init)
+        geometry = points
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: cameraFixture[cameraFixture.count - 1]))
+        destination = Destination(item, name: "Destino simulado")
+        created = Date()
+        expectedTravelTime = 60
+        steps = zip(points, points.dropFirst()).map { Step(instructions: "Siga em frente", points: [$0.0, $0.1]) }
+    }
+
     private static func points(_ line: MKPolyline) -> [TripPoint] {
         (0..<line.pointCount).map { TripPoint(line.points()[$0].coordinate) }
     }
