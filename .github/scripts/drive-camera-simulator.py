@@ -24,11 +24,12 @@ command = [*prefix, "location", device, "start", "--speed=15", "--interval=0.5",
 process = subprocess.Popen(command)
 try:
     start = time.monotonic()
+    captures = []
     for index in range(1, 7):
         time.sleep(max(0, start + 5 * index - time.monotonic()))
         if process.poll() not in (None, 0):
             raise SystemExit(process.returncode)
-        subprocess.run([*prefix, "io", device, "screenshot", str(output / f"drive-{index}.png")], check=True)
+        captures.append(subprocess.Popen([*prefix, "io", device, "screenshot", str(output / f"drive-{index}.png")]))
     time.sleep(max(0, start + 32 - time.monotonic()))
 finally:
     for path in (track, track.with_name("camera-motion.csv")):
@@ -37,3 +38,5 @@ finally:
     subprocess.run([*prefix, "location", device, "clear"], check=False, timeout=20)
     if process.poll() is None:
         process.terminate()
+    for capture in captures:
+        assert capture.wait(timeout=30) == 0
