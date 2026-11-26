@@ -93,7 +93,7 @@ struct Explorer: View {
     @State private var attemptedRefresh = false
     @State private var showsSettings = false
     @State private var cameraHeading: CLLocationDirection = 0
-    @AppStorage("mapNorthUp") private var northUp = false
+    @State private var northReset = 0
     @State private var showRecenter = false
     @State private var bottomPanelHeight: CGFloat = 60
     @State private var cameraRequest = MapFocusRequest(target: .location)
@@ -146,7 +146,7 @@ struct Explorer: View {
         ZStack {
             Satellite(location: fix, place: place,
                       route: route, guidance: guidance, focus: cameraRequest.target, pinTitle: pinTitle,
-                      showTrafficLayer: showTrafficLayer, northUp: northUp, attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,
+                      showTrafficLayer: showTrafficLayer, northReset: northReset, attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,
                       onRecenterVisibility: { showRecenter = $0 }, onHeadingChange: { cameraHeading = $0 },
                       onAutomaticRecenter: { focusMap(.location) }, onPick: pickOnMap)
                 .id(cameraRequest.id)
@@ -242,7 +242,7 @@ struct Explorer: View {
     }
 
     private var compassButton: some View {
-        Button { northUp.toggle() } label: {
+        Button { northReset &+= 1 } label: {
             VStack(spacing: 1) {
                 Image(systemName: "location.north.fill")
                     .rotationEffect(.degrees(-cameraHeading))
@@ -253,7 +253,7 @@ struct Explorer: View {
             .mapGlass(Circle(), interactive: true)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(northUp ? "Desbloquear norte" : "Fixar norte no topo")
+        .accessibilityLabel("Voltar ao norte")
         .accessibilityValue(Text("\(Int(cameraHeading.rounded()) % 360) graus"))
     }
 
@@ -935,7 +935,7 @@ private struct Satellite: UIViewRepresentable {
     let guidance: Guidance?
     let focus: MapFocusRequest.Target
 
-    private static let navigationDistance: CLLocationDistance = 200
+    private static let navigationDistance: CLLocationDistance = 150
     private static let navigationPitch: CGFloat = 60
 
     private static func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
@@ -945,7 +945,7 @@ private struct Satellite: UIViewRepresentable {
 
     let pinTitle: String?
     let showTrafficLayer: Bool
-    let northUp: Bool
+    let northReset: Int
     let attributionInset: CGFloat
     let onRecenterVisibility: (Bool) -> Void
     let onHeadingChange: (CLLocationDirection) -> Void
@@ -966,7 +966,7 @@ private struct Satellite: UIViewRepresentable {
         var origin: CLLocationCoordinate2D?
         var onVisibility: ((Bool) -> Void)?
         var onHeadingChange: ((CLLocationDirection) -> Void)?
-        var northUp = false
+        var lastNorthReset: Int?
         private var reportedHeading: CLLocationDirection?
         var onAutomaticRecenter: (() -> Void)?
         private var automaticReturn: Task<Void, Never>?
@@ -985,7 +985,6 @@ private struct Satellite: UIViewRepresentable {
         }
 
         private func frameLocation(_ camera: MKMapCamera, on map: MKMapView) {
-            if northUp { camera.heading = 0 }
             guard !map.bounds.isEmpty else { return }
 
             let distance = camera.centerCoordinateDistance
@@ -1018,6 +1017,17 @@ private struct Satellite: UIViewRepresentable {
             map.setCamera(camera, animated: false)
             map.setCenter(camera.centerCoordinate, animated: false)
             locationAnchor = CLLocation(latitude: target.latitude, longitude: target.longitude)
+        }
+
+        func resetNorth(on map: MKMapView) {
+            let camera = map.camera
+            camera.heading = 0
+            if following, let target = locationAnchor?.coordinate {
+                camera.centerCoordinate = target
+                frameLocation(camera, on: map)
+            }
+            navigationHeading = 0
+            map.setCamera(camera, animated: true)
         }
 
         func followLocation(on map: MKMapView, to camera: MKMapCamera) {
@@ -1059,7 +1069,6 @@ private struct Satellite: UIViewRepresentable {
                 }
             }
 
-            if northUp { heading = 0 }
             let center = CLLocation(latitude: target.latitude, longitude: target.longitude)
             let moved = locationAnchor.map { center.distance(from: $0) >= 0.75 } ?? true
             let delta = abs((heading - (navigationHeading ?? map.camera.heading))
@@ -1224,8 +1233,8 @@ private struct Satellite: UIViewRepresentable {
         state.showingTraffic = showTrafficLayer
     }
 
-    private func camera(at point: CLLocationCoordinate2D) -> MKMapCamera {
-        MKMapCamera(lookingAtCenter: point, fromDistance: 750, pitch: 55, heading: 0)
+    private func camera(at point: CLLocationCoordinate2D, distance: CLLocationDistance = 750) -> MKMapCamera {
+        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: 55, heading: 0)
     }
 
     private func requestedCamera() -> MKMapCamera {
@@ -1239,7 +1248,7 @@ private struct Satellite: UIViewRepresentable {
             }
             return Self.navigationCamera(at: origin, heading: location.reliableTravelCourse ?? routeHeading ?? 0)
         }
-        return camera(at: origin)
+        return camera(at: origin, distance: 450)
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
@@ -1254,9 +1263,8 @@ private struct Satellite: UIViewRepresentable {
         }
         state.onVisibility = onRecenterVisibility
         state.onHeadingChange = onHeadingChange
-        let northModeChanged = state.northUp != northUp
-        state.northUp = northUp
-        if map.isRotateEnabled == northUp { map.isRotateEnabled = !northUp }
+        let shouldResetNorth = state.lastNorthReset.map { $0 != northReset } ?? false
+        state.lastNorthReset = northReset
         state.onAutomaticRecenter = onAutomaticRecenter
         state.origin = origin
         state.guidance = guidance
@@ -1299,23 +1307,16 @@ private struct Satellite: UIViewRepresentable {
         } else if changedTarget && route == nil && place == nil {
             state.following = true
             state.manuallyExploring = false
-            state.anchorCamera(on: map, to: camera(at: origin))
+            state.anchorCamera(on: map, to: camera(at: origin, distance: 450))
         } else if marginsChanged, route == nil, place != nil, !state.manuallyExploring,
                   let target = focus.placeCoordinate,
                   MKMapPoint(map.camera.centerCoordinate).distance(to: MKMapPoint(target)) > 1 {
             map.setCenter(target, animated: false)
         }
 
-        if !firstUpdate, northModeChanged {
-            if state.following {
-                state.anchorCamera(on: map, to: requestedCamera())
-            } else if northUp {
-                let camera = map.camera
-                camera.heading = 0
-                map.setCamera(camera, animated: true)
-            }
-        }
-        if !firstUpdate, state.following {
+        if shouldResetNorth {
+            state.resetNorth(on: map)
+        } else if !firstUpdate, state.following {
             if route != nil {
                 state.updateNavigationCamera(on: map)
             } else {
