@@ -4,6 +4,7 @@ import CoreLocation
 import Network
 import Combine
 import AVFoundation
+import QuartzCore
 import UIKit.UIGestureRecognizerSubclass
 
 @main
@@ -1000,6 +1001,7 @@ private struct Satellite: UIViewRepresentable {
         var onVisibility: ((Bool) -> Void)?
         var onHeadingChange: ((CLLocationDirection) -> Void)?
         var lastNorthReset: Int?
+        let cameraProbe = MotionCameraProbe()
         private var reportedHeading: CLLocationDirection?
         var onAutomaticRecenter: (() -> Void)?
         private var automaticReturn: Task<Void, Never>?
@@ -1136,6 +1138,7 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func disconnect() {
+            cameraProbe.stop()
             automaticReturn?.cancel()
             automaticReturn = nil
             onVisibility = nil
@@ -1327,6 +1330,8 @@ private struct Satellite: UIViewRepresentable {
         if endingNavigation { state.following = false }
         if state.route !== route {
             state.route = route
+            if let route { state.cameraProbe.start(map: map, route: route) }
+            else { state.cameraProbe.stop() }
             state.replaceRouteLines(on: map, with: route, fraction: guidance?.travelledFraction ?? 0)
         }
         state.updateRouteProgress(on: map, fraction: guidance?.travelledFraction ?? 0)
@@ -1873,5 +1878,56 @@ private extension View {
         #else
         self.background(.regularMaterial, in: shape)
         #endif
+    }
+}
+
+private final class MotionCameraProbe: NSObject {
+    private weak var map: MKMapView?
+    private var link: CADisplayLink?
+    private var out: FileHandle?
+    private var rows: [String] = []
+    private let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+
+    func start(map: MKMapView, route: TripRoute) {
+        guard ProcessInfo.processInfo.arguments.contains("-ui-motion-probe"), link == nil else { return }
+        self.map = map
+        let log = directory.appendingPathComponent("camera-motion.csv")
+        let header = "time,fixTime,lat,lon,course,speed,heading,camLat,camLon,x,y,width,height,bottom\n"
+        try? Data(header.utf8).write(to: log)
+        out = try? FileHandle(forWritingTo: log)
+        try? out?.seekToEnd()
+        let stream = CADisplayLink(target: self, selector: #selector(sample(_:)))
+        stream.add(to: .main, forMode: .common)
+        link = stream
+        if let data = try? JSONEncoder().encode(route.geometry) {
+            try? data.write(to: directory.appendingPathComponent("camera-track.json"), options: .atomic)
+        }
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        flush()
+        try? out?.close()
+        out = nil
+    }
+
+    private func flush() {
+        guard !rows.isEmpty else { return }
+        out?.write(Data((rows.joined(separator: "\n") + "\n").utf8))
+        rows.removeAll(keepingCapacity: true)
+    }
+
+    @objc private func sample(_ link: CADisplayLink) {
+        guard let map, let gps = map.userLocation.location, !map.bounds.isEmpty else { return }
+        let dot = map.convert(gps.coordinate, toPointTo: map)
+        let camera = map.camera
+        let row = [link.timestamp, gps.timestamp.timeIntervalSince1970, gps.coordinate.latitude,
+                   gps.coordinate.longitude, gps.course, gps.speed, camera.heading,
+                   camera.centerCoordinate.latitude, camera.centerCoordinate.longitude, Double(dot.x),
+                   Double(dot.y), Double(map.bounds.width), Double(map.bounds.height),
+                   Double(map.layoutMargins.bottom)]
+        rows.append(row.map { String($0) }.joined(separator: ","))
+        if rows.count >= 30 { flush() }
     }
 }
