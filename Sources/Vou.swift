@@ -4,7 +4,6 @@ import CoreLocation
 import Network
 import Combine
 import AVFoundation
-import QuartzCore
 import UIKit.UIGestureRecognizerSubclass
 
 @main
@@ -139,18 +138,11 @@ struct Explorer: View {
     @State private var panelExpanded = false
     @FocusState private var editing: Bool
 
-    private var movementCourse: CLLocationDirection? {
-        guard fix.speed >= 1, (0..<360).contains(fix.course),
-              (0...30).contains(fix.courseAccuracy),
-              abs(fix.timestamp.timeIntervalSinceNow) < 5 else { return nil }
-        return fix.course
-    }
-
     var body: some View {
         GeometryReader { bounds in
         ZStack(alignment: .bottom) {
         ZStack {
-            Satellite(origin: fix.coordinate, course: movementCourse, place: place,
+            Satellite(location: fix, place: place,
                       route: route, guidance: guidance, focus: cameraRequest.target, pinTitle: pinTitle,
                       showTrafficLayer: showTrafficLayer, attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,
                       onRecenterVisibility: { showRecenter = $0 },
@@ -894,6 +886,14 @@ private struct SearchResultRow: View {
     }
 }
 
+private extension CLLocation {
+    var reliableTravelCourse: CLLocationDirection? {
+        guard speed >= 1, (0..<360).contains(course), (0...30).contains(courseAccuracy),
+              abs(timestamp.timeIntervalSinceNow) < 5 else { return nil }
+        return course
+    }
+}
+
 private struct MapFocusRequest {
     enum Target {
         case location
@@ -909,8 +909,8 @@ private struct MapFocusRequest {
 }
 
 private struct Satellite: UIViewRepresentable {
-    let origin: CLLocationCoordinate2D
-    let course: CLLocationDirection?
+    let location: CLLocation
+    private var origin: CLLocationCoordinate2D { location.coordinate }
     let place: MKMapItem?
     let route: TripRoute?
     let guidance: Guidance?
@@ -937,9 +937,7 @@ private struct Satellite: UIViewRepresentable {
         var place: MKMapItem?
         var route: TripRoute?
         var following = false
-        var movementCourse: CLLocationDirection?
         var isFirstUpdate = true
-        var routeProgressAtLocationFocus: Double?
         private var locationAnchor: CLLocation?
         var showingTraffic: Bool?
         var manuallyExploring = false
@@ -949,22 +947,13 @@ private struct Satellite: UIViewRepresentable {
         var onAutomaticRecenter: (() -> Void)?
         private var automaticReturn: Task<Void, Never>?
         private var touchingMap = false
-        private var routeDisplayLink: CADisplayLink?
         private var completedLine: MKPolyline?
         private var remainingLine: MKPolyline?
         private var travelledFraction: CGFloat = 0
-        private weak var routeMap: MKMapView?
-        private var displayedProgress: Double?
-        private var sampleTime: Date?
-        private var routeTransition: RouteTransition?
+        var guidance: Guidance?
+        private var lastNavigationFix: Date?
+        private var navigationHeading: CLLocationDirection?
 
-        private struct RouteTransition {
-            let guidance: Guidance
-            let from: Double
-            let to: Double
-            let started: CFTimeInterval
-            let duration: CFTimeInterval
-        }
         func anchorCamera(on map: MKMapView, to camera: MKMapCamera) {
             let target = camera.centerCoordinate
             map.setCamera(camera, animated: false)
@@ -976,80 +965,48 @@ private struct Satellite: UIViewRepresentable {
             guard !touchingMap else { return }
             let point = camera.centerCoordinate
             let target = CLLocation(latitude: point.latitude, longitude: point.longitude)
-            guard locationAnchor.map({ target.distance(from: $0) >= 5 }) ?? true else {
-                if route != nil, let movementCourse { updateHeading(on: map, to: movementCourse) }
-                return
-            }
+            guard locationAnchor.map({ target.distance(from: $0) >= 5 }) ?? true else { return }
             locationAnchor = target
             map.setCamera(camera, animated: true)
         }
 
-        private func updateHeading(on map: MKMapView, to heading: CLLocationDirection) {
-            let camera = map.camera
-            let delta = abs((heading - camera.heading).truncatingRemainder(dividingBy: 360))
-            guard min(delta, 360 - delta) >= 5 else { return }
-            camera.heading = heading
-            map.setCamera(camera, animated: false)
+        func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+            updateNavigationCamera(on: mapView)
         }
 
-        func stopRouteTransition() {
-            routeDisplayLink?.invalidate()
-            routeDisplayLink = nil
-            routeTransition = nil
-            routeMap = nil
-        }
+        func updateNavigationCamera(on map: MKMapView) {
+            guard !isFirstUpdate, following, !touchingMap, route != nil else { return }
+            guard let position = map.userLocation.location,
+                  (0...45).contains(position.horizontalAccuracy),
+                  abs(position.timestamp.timeIntervalSinceNow) < 5,
+                  lastNavigationFix.map({ position.timestamp > $0 }) ?? true else { return }
+            lastNavigationFix = position.timestamp
 
-        func resetRouteFollow() {
-            stopRouteTransition()
-            displayedProgress = nil
-            sampleTime = nil
-        }
-
-        func followRoute(on map: MKMapView, guide: Guidance, progress: Double, timestamp: Date) {
-            guard !touchingMap else { return }
-            guard let from = displayedProgress else {
-                guard let camera = routeCamera(guide, at: progress) else { return }
-                displayedProgress = progress
-                sampleTime = timestamp
-                map.setCamera(camera, animated: false)
-                return
-            }
-            guard progress - (routeTransition?.to ?? from) >= 0.75 else {
-                if routeTransition == nil, let movementCourse { updateHeading(on: map, to: movementCourse) }
-                return
+            var target = position.coordinate
+            var heading = position.reliableTravelCourse ?? navigationHeading ?? map.camera.heading
+            if let guidance, let progress = guidance.cameraProgress,
+               abs(progress.timestamp.timeIntervalSince(position.timestamp)) <= 1.5,
+               let pose = guidance.cameraPose(at: progress.distance) {
+                let gpsPoint = MKMapPoint(position.coordinate)
+                let routePoint = MKMapPoint(pose.coordinate)
+                let bearing = (position.reliableTravelCourse ?? pose.heading) * .pi / 180
+                let forward = (routePoint.x - gpsPoint.x) * sin(bearing) -
+                              (routePoint.y - gpsPoint.y) * cos(bearing)
+                if gpsPoint.distance(to: routePoint) <= 8,
+                   forward <= MKMapPointsPerMeterAtLatitude(position.coordinate.latitude) {
+                    target = pose.coordinate
+                    heading = position.reliableTravelCourse ?? pose.heading
+                }
             }
 
-            let interval = sampleTime.map { timestamp.timeIntervalSince($0) } ?? 1
-            sampleTime = timestamp
-            routeTransition = RouteTransition(guidance: guide, from: from, to: progress,
-                                              started: CACurrentMediaTime(), duration: min(1.2, max(0.35, interval)))
-            routeMap = map
-            if routeDisplayLink == nil {
-                let link = CADisplayLink(target: self, selector: #selector(renderRouteFrame(_:)))
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
-                routeDisplayLink = link
-                link.add(to: .main, forMode: .common)
-            }
-        }
-
-        @objc private func renderRouteFrame(_ link: CADisplayLink) {
-            guard following, !touchingMap, let map = routeMap, map.window != nil,
-                  let transition = routeTransition else {
-                stopRouteTransition()
-                return
-            }
-            let fraction = min(1, max(0, (link.targetTimestamp - transition.started) / transition.duration))
-            let progress = transition.from + (transition.to - transition.from) * fraction
-            if let camera = routeCamera(transition.guidance, at: progress) {
-                map.setCamera(camera, animated: false)
-                displayedProgress = progress
-            }
-            if fraction >= 1 { stopRouteTransition() }
-        }
-
-        private func routeCamera(_ guide: Guidance, at progress: Double) -> MKMapCamera? {
-            guard let pose = guide.cameraPose(at: progress) else { return nil }
-            return Satellite.navigationCamera(at: pose.coordinate, heading: movementCourse ?? pose.heading)
+            let center = CLLocation(latitude: target.latitude, longitude: target.longitude)
+            let moved = locationAnchor.map { center.distance(from: $0) >= 0.75 } ?? true
+            let delta = abs((heading - (navigationHeading ?? map.camera.heading))
+                .truncatingRemainder(dividingBy: 360))
+            guard moved || min(delta, 360 - delta) >= 5 else { return }
+            locationAnchor = center
+            navigationHeading = heading
+            map.setCamera(Satellite.navigationCamera(at: target, heading: heading), animated: true)
         }
 
         func observeTouch(in map: MKMapView, touching: Bool, moved: Bool) {
@@ -1058,10 +1015,8 @@ private struct Satellite: UIViewRepresentable {
             automaticReturn = nil
 
             if touching {
-                stopRouteTransition()
                 if moved && !manuallyExploring {
                     following = false
-                    routeProgressAtLocationFocus = nil
                     manuallyExploring = true
                     updateVisibility(map)
                 }
@@ -1076,7 +1031,6 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func disconnect() {
-            stopRouteTransition()
             automaticReturn?.cancel()
             automaticReturn = nil
             onVisibility = nil
@@ -1211,7 +1165,7 @@ private struct Satellite: UIViewRepresentable {
             } else {
                 routeHeading = nil
             }
-            return Self.navigationCamera(at: origin, heading: course ?? routeHeading ?? 0)
+            return Self.navigationCamera(at: origin, heading: location.reliableTravelCourse ?? routeHeading ?? 0)
         }
         return camera(at: origin)
     }
@@ -1229,7 +1183,7 @@ private struct Satellite: UIViewRepresentable {
         state.onVisibility = onRecenterVisibility
         state.onAutomaticRecenter = onAutomaticRecenter
         state.origin = origin
-        state.movementCourse = course
+        state.guidance = guidance
         state.onPick = onPick
         let previousPlace = state.place?.placemark.coordinate
         let selectedPlace = place?.placemark.coordinate
@@ -1255,10 +1209,6 @@ private struct Satellite: UIViewRepresentable {
         let endingNavigation = state.route != nil && route == nil
         if endingNavigation { state.following = false }
         if state.route !== route {
-            state.resetRouteFollow()
-            if !firstUpdate, state.routeProgressAtLocationFocus != nil {
-                state.routeProgressAtLocationFocus = route == nil ? nil : -Double.infinity
-            }
             state.route = route
             state.replaceRouteLines(on: map, with: route, fraction: guidance?.travelledFraction ?? 0)
         }
@@ -1269,9 +1219,6 @@ private struct Satellite: UIViewRepresentable {
             state.anchorCamera(on: map, to: requestedCamera())
             if case .location = focus {
                 state.following = true
-                if route != nil {
-                    state.routeProgressAtLocationFocus = guidance?.cameraProgress?.distance ?? -Double.infinity
-                }
             }
         } else if changedTarget && route == nil && place == nil {
             state.following = true
@@ -1283,28 +1230,12 @@ private struct Satellite: UIViewRepresentable {
             map.setCenter(target, animated: false)
         }
 
-        if !firstUpdate, state.following, route != nil,
-           let guidance, let sample = guidance.cameraProgress {
-            if let previousProgress = state.routeProgressAtLocationFocus,
-               let userLocation = map.userLocation.location,
-               userLocation.horizontalAccuracy >= 0,
-               abs(userLocation.timestamp.timeIntervalSinceNow) < 10 {
-                let position = MKMapPoint(userLocation.coordinate)
-                if sample.distance >= previousProgress + 2,
-                   userLocation.speed >= 1,
-                   let pose = guidance.cameraPose(at: sample.distance),
-                   position.distance(to: MKMapPoint(pose.coordinate)) <= 12 {
-                    state.routeProgressAtLocationFocus = nil
-                }
+        if !firstUpdate, state.following {
+            if route != nil {
+                state.updateNavigationCamera(on: map)
+            } else {
+                state.followLocation(on: map, to: requestedCamera())
             }
-            if state.routeProgressAtLocationFocus == nil {
-                state.followRoute(on: map, guide: guidance, progress: sample.distance, timestamp: sample.timestamp)
-            }
-        } else if route != nil && guidance?.cameraProgress == nil {
-            state.stopRouteTransition()
-        }
-        if !firstUpdate, state.following, route == nil || state.routeProgressAtLocationFocus != nil {
-            state.followLocation(on: map, to: requestedCamera())
         }
         state.updateVisibility(map)
     }
