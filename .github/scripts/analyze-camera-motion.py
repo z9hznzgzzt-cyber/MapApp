@@ -49,7 +49,7 @@ print("GPS fixes", len(updates), "moving", len(moving), "GPS distance (m)", roun
 print("Headings", [round(h) for _, _, h in moving][::max(1, len(moving) // 15)])
 print("Measured span (s)", round(end-start, 3), "samples", len(track), "median display link Hz", round(1 / statistics.median(frames), 1), "frame gap p95/max (s)", quantile(frames,.95), quantile(frames,1))
 print("dot outside viewport or behind controls", sum(offscreen), "/", len(track))
-print("native dot outside viewport", sum(not (0 <= r["nativeDotX"] <= r["width"] and 0 <= r["nativeDotY"] <= r["height"]-r["bottom"]) for r in track), "/", len(track))
+print("visible marker outside viewport", sum(not (0 <= r["nativeDotX"] <= r["width"] and 0 <= r["nativeDotY"] <= r["height"]-r["bottom"]) for r in track), "/", len(track))
 print("dot x median", quantile([x for x, _ in positions],.5), "dot y median", quantile([y for _, y in positions],.5))
 print("horizontal and target errors p95 (fraction of screen)", quantile(center_errors,.95), quantile(target_errors,.95))
 print("straight bearing error p50/p95", quantile(parity_errors,.5), quantile(parity_errors,.95))

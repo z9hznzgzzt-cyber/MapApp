@@ -25,8 +25,8 @@ process = subprocess.Popen(command)
 try:
     start = time.monotonic()
     captures = []
-    for index in range(1, 6):
-        time.sleep(max(0, start + 7 * index - time.monotonic()))
+    for index in range(1, 5):
+        time.sleep(max(0, start + 6 * index - time.monotonic()))
         if process.poll() not in (None, 0):
             raise SystemExit(process.returncode)
         captures.append(subprocess.Popen([*prefix, "io", device, "screenshot", str(output / f"drive-{index}.png")]))
