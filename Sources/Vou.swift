@@ -1242,6 +1242,7 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func disconnect() {
+            stopNavigationCamera()
             cameraProbe.stop()
             automaticReturn?.cancel()
             automaticReturn = nil
@@ -1335,11 +1336,6 @@ private struct Satellite: UIViewRepresentable {
 
     static func dismantleUIView(_ map: MKMapView, coordinator: Coordinator) {
         coordinator.disconnect()
-        map.delegate = nil
-    }
-
-    static func dismantleUIView(_ map: MKMapView, coordinator: Coordinator) {
-        coordinator.stopNavigationCamera()
         map.delegate = nil
     }
 
