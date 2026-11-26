@@ -1018,6 +1018,7 @@ private struct Satellite: UIViewRepresentable {
         var onHeadingChange: ((CLLocationDirection) -> Void)?
         var lastNorthReset: Int?
         let cameraProbe = MotionCameraProbe()
+        private let nativeFollow = ProcessInfo.processInfo.arguments.contains("-ui-motion-native")
         private var reportedHeading: CLLocationDirection?
         var onAutomaticRecenter: (() -> Void)?
         private var automaticReturn: Task<Void, Never>?
@@ -1040,6 +1041,7 @@ private struct Satellite: UIViewRepresentable {
         private var navigationFramingOffset: Double?
         private var navigationViewport: CGRect = .null
         private var navigationBottomInset: CGFloat = 0
+        var navigationControlsInset: CGFloat = 0
         private var lastFramingSample: CFTimeInterval = 0
 
         func stopNavigationCamera() {
@@ -1059,10 +1061,13 @@ private struct Satellite: UIViewRepresentable {
         }
 
         private func showNavigationPose(_ pose: NavigationPose, on map: MKMapView) {
-            let camera = Satellite.navigationCamera(at: pose.point.coordinate, heading: pose.heading)
+            let camera = map.camera
+            camera.centerCoordinate = pose.point.coordinate
+            camera.pitch = Satellite.navigationPitch
+            camera.centerCoordinateDistance = Satellite.navigationDistance
+            camera.heading = pose.heading
             frameLocation(camera, on: map)
             map.setCamera(camera, animated: false)
-            map.setCenter(camera.centerCoordinate, animated: false)
             navigationPose = pose
 
             let now = CACurrentMediaTime()
@@ -1070,7 +1075,7 @@ private struct Satellite: UIViewRepresentable {
                   let location = map.userLocation.location else { return }
             lastFramingSample = now
             let dot = map.convert(location.coordinate, toPointTo: map)
-            let viewport = map.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: map.layoutMargins.bottom, right: 0))
+            let viewport = map.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: navigationControlsInset, right: 0))
             let distance = camera.centerCoordinateDistance
             let offset = navigationFramingOffset ?? 0
             if !viewport.contains(dot) {
@@ -1118,7 +1123,8 @@ private struct Satellite: UIViewRepresentable {
         }
 
         private func userScreenPoint(in map: MKMapView) -> CGPoint {
-            let lowerLimit = map.bounds.maxY - map.layoutMargins.bottom - 12
+            let inset = route == nil ? map.layoutMargins.bottom : navigationControlsInset
+            let lowerLimit = map.bounds.maxY - inset - 12
             let y = max(map.bounds.midY, min(map.bounds.minY + map.bounds.height * 0.8, lowerLimit))
             return CGPoint(x: map.bounds.midX, y: y)
         }
@@ -1130,9 +1136,9 @@ private struct Satellite: UIViewRepresentable {
             let currentCamera = map.camera
             let screenCenter = map.convert(currentCamera.centerCoordinate, toPointTo: map)
             let lowerPoint = CGPoint(x: screenCenter.x, y: userScreenPoint(in: map).y)
-            if navigationViewport != map.bounds || abs(navigationBottomInset - map.layoutMargins.bottom) > 1 {
+            if navigationViewport != map.bounds || abs(navigationBottomInset - navigationControlsInset) > 1 {
                 navigationViewport = map.bounds
-                navigationBottomInset = map.layoutMargins.bottom
+                navigationBottomInset = navigationControlsInset
                 navigationFramingOffset = nil
             }
             var offset = route == nil ? distance * 0.34 : navigationFramingOffset ?? distance * 0.15
@@ -1203,6 +1209,10 @@ private struct Satellite: UIViewRepresentable {
                   lastNavigationFix.map({ position.timestamp > $0.timestamp }) ?? true else { return }
             let previous = lastNavigationFix
             lastNavigationFix = position
+            if nativeFollow {
+                if map.userTrackingMode == .none { map.setUserTrackingMode(.followWithHeading, animated: false) }
+                return
+            }
             let course = movementHeading(from: previous, to: position)
             var point = MKMapPoint(position.coordinate)
             var heading = course ?? navigationHeading ?? map.camera.heading
@@ -1426,10 +1436,13 @@ private struct Satellite: UIViewRepresentable {
     func updateUIView(_ map: MKMapView, context: Context) {
         let state = context.coordinator
         updateMapStyle(map, state: state)
-        let marginsChanged = abs(map.layoutMargins.bottom - attributionInset) > 1
+        let useMapInset = ProcessInfo.processInfo.arguments.contains("-ui-motion-inset")
+        let bottomInset = route == nil || useMapInset ? attributionInset : 0
+        state.navigationControlsInset = attributionInset
+        let marginsChanged = abs(map.layoutMargins.bottom - bottomInset) > 1
         if marginsChanged {
             var margins = map.layoutMargins
-            margins.bottom = attributionInset
+            margins.bottom = bottomInset
             map.layoutMargins = margins
             map.layoutIfNeeded()
         }
@@ -2080,7 +2093,7 @@ private final class MotionCameraProbe: NSObject {
                    gps.coordinate.longitude, gps.course, gps.speed, camera.heading,
                    camera.centerCoordinate.latitude, camera.centerCoordinate.longitude, Double(dot.x),
                    Double(dot.y), Double(map.bounds.width), Double(map.bounds.height),
-                   Double(map.layoutMargins.bottom), Double(camera.pitch), camera.centerCoordinateDistance,
+                   Double(map.delegate.flatMap { ($0 as? Satellite.Coordinator)?.navigationControlsInset } ?? 0), Double(camera.pitch), camera.centerCoordinateDistance,
                    Double(center.x), Double(center.y), Double(nativeDot?.x ?? .nan), Double(nativeDot?.y ?? .nan)]
         rows.append(row.map { String($0) }.joined(separator: ","))
         if rows.count >= 30 { flush() }

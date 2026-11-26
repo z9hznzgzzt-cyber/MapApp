@@ -23,14 +23,15 @@ jobs:
           xcrun simctl install "$DEVICE" build/Build/Products/Debug-iphonesimulator/MapApp.app
           xcrun simctl privacy "$DEVICE" grant location com.pedro.MapApp
           container=$(xcrun simctl get_app_container "$DEVICE" com.pedro.MapApp data)
-          for mode in modern modern-wide legacy-wide; do
+          for mode in zero-inset map-inset native-follow; do
             echo "SCENARIO $mode"
             xcrun simctl terminate "$DEVICE" com.pedro.MapApp || true
             rm -f "$container/Library/Caches/camera-track.json" "$container/Library/Caches/camera-motion.csv"
             xcrun simctl location "$DEVICE" set 37.3317,-122.0301
             args=(-ui-motion-probe)
-            if [[ "$mode" == *wide ]]; then args+=(-ui-motion-wide); fi
-            if [[ "$mode" == legacy* ]]; then args+=(-ui-motion-legacy); fi
+            if [[ "$mode" == map-inset ]]; then args+=(-ui-motion-inset); fi
+            if [[ "$mode" == native-follow ]]; then args+=(-ui-motion-native); fi
+            args+=(-ui-motion-legacy)
             xcrun simctl launch "$DEVICE" com.pedro.MapApp "${args[@]}"
             mkdir -p "motion/$mode"
             python3 .github/scripts/drive-camera-simulator.py "$DEVICE" "$container" "motion/$mode"
