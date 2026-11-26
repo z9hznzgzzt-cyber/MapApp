@@ -1917,6 +1917,7 @@ private final class MotionCameraProbe: NSObject {
     func start(map: MKMapView, route: TripRoute) {
         guard ProcessInfo.processInfo.arguments.contains("-ui-motion-probe"), link == nil else { return }
         self.map = map
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let log = directory.appendingPathComponent("camera-motion.csv")
         let header = "time,fixTime,lat,lon,course,speed,heading,camLat,camLon,x,y,width,height,bottom\n"
         try? Data(header.utf8).write(to: log)

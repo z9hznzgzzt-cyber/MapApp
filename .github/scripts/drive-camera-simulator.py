@@ -1,29 +1,39 @@
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
 
 device, container = sys.argv[1:]
+output = Path("motion")
 track = Path(container) / "Library/Caches/camera-track.json"
-for _ in range(140):
+for _ in range(100):
     if track.exists():
         break
     time.sleep(1)
 else:
-    raise SystemExit("Route never became ready")
+    raise SystemExit(f"Route never became ready: {list(track.parent.glob('*'))}")
 
 points = json.loads(track.read_text())
 assert len(points) >= 5
 coordinates = [f"{p['latitude']},{p['longitude']}" for p in points]
 print(f"Feeding {len(coordinates)} route points", flush=True)
-command = ["xcrun", "simctl", "location", device, "start", "--speed=15", "--interval=0.5", *coordinates]
+prefix = ["xcrun", "simctl"]
+command = [*prefix, "location", device, "start", "--speed=15", "--interval=0.5", *coordinates]
 process = subprocess.Popen(command)
 try:
-    time.sleep(32)
-    if process.poll() not in (None, 0):
-        raise SystemExit(process.returncode)
+    start = time.monotonic()
+    for index in range(1, 7):
+        time.sleep(max(0, start + 5 * index - time.monotonic()))
+        if process.poll() not in (None, 0):
+            raise SystemExit(process.returncode)
+        subprocess.run([*prefix, "io", device, "screenshot", str(output / f"drive-{index}.png")], check=True)
+    time.sleep(max(0, start + 32 - time.monotonic()))
 finally:
-    subprocess.run(["xcrun", "simctl", "location", device, "clear"], check=False)
+    for path in (track, track.with_name("camera-motion.csv")):
+        if path.exists():
+            shutil.copy2(path, output)
+    subprocess.run([*prefix, "location", device, "clear"], check=False, timeout=20)
     if process.poll() is None:
         process.terminate()
