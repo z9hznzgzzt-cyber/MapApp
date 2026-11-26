@@ -142,102 +142,118 @@ struct Explorer: View {
 
     var body: some View {
         GeometryReader { bounds in
-        ZStack(alignment: .bottom) {
-        ZStack {
-            Satellite(location: fix, place: place,
-                      route: route, guidance: guidance, focus: cameraRequest.target, pinTitle: pinTitle,
-                      showTrafficLayer: showTrafficLayer, northReset: northReset, attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,
-                      onRecenterVisibility: { showRecenter = $0 }, onHeadingChange: { cameraHeading = $0 },
-                      onAutomaticRecenter: { focusMap(.location) }, onPick: pickOnMap)
-                .id(cameraRequest.id)
-        }
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
-            .sheet(isPresented: $showsSettings) { NavigationSettings() }
-            .onChange(of: speechEnabled) { enabled in
-                if !enabled { voice.reset() }
-            }
-            .task(id: phase == .active && network.online == true) {
-                if phase == .active && network.online == true && !attemptedRefresh && activeDestination.isEmpty {
-                    attemptedRefresh = true
-                    await TripRoute.refreshIfNeeded()
-                } else if phase != .active {
-                    attemptedRefresh = false
+            ZStack(alignment: .bottom) {
+                ZStack {
+                    Satellite(
+                        location: fix,
+                        place: place,
+                        route: route,
+                        guidance: guidance,
+                        focus: cameraRequest.target,
+                        pinTitle: pinTitle,
+                        showTrafficLayer: showTrafficLayer,
+                        northReset: northReset,
+                        attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,
+                        onRecenterVisibility: { showRecenter = $0 },
+                        onHeadingChange: { cameraHeading = $0 },
+                        onAutomaticRecenter: { focusMap(.location) },
+                        onPick: pickOnMap
+                    )
+                        .id(cameraRequest.id)
                 }
-            }
-            .onAppear { TripRoute.purgeExpired() }
-            .onDisappear { voice.reset(); cancelTrafficETA() }
-            .onChange(of: fix.timestamp) { _ in trackPosition() }
-            .onChange(of: network.online) { _ in
-                if place == nil && !query.isEmpty { lookup() }
-                if network.online == true {
-                    lastETARequest = .distantPast
-                    trackPosition()
-                } else {
+                .ignoresSafeArea(.container, edges: [.top, .bottom])
+                .sheet(isPresented: $showsSettings) { NavigationSettings() }
+                .onChange(of: speechEnabled) { enabled in
+                    if !enabled { voice.reset() }
+                }
+                .task(id: phase == .active && network.online == true) {
+                    if phase == .active && network.online == true && !attemptedRefresh && activeDestination.isEmpty {
+                        attemptedRefresh = true
+                        await TripRoute.refreshIfNeeded()
+                    } else if phase != .active {
+                        attemptedRefresh = false
+                    }
+                }
+                .onAppear { TripRoute.purgeExpired() }
+                .onDisappear {
+                    voice.reset()
                     cancelTrafficETA()
                 }
-            }
-            .task(id: network.online == true ? selectedHistoryID : nil) {
-                guard network.online == true, let entry = selectedHistory else { return }
-                await recoverDetails(for: entry)
-            }
-            .task(id: waitingForSearch) {
-                guard waitingForSearch else { return }
-                while !Task.isCancelled {
-                    do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
-                    if network.available && waitingForSearch { lookup() }
+                .onChange(of: fix.timestamp) { _ in trackPosition() }
+                .onChange(of: network.online) { _ in
+                    if place == nil && !query.isEmpty { lookup() }
+                    if network.online == true {
+                        lastETARequest = .distantPast
+                        trackPosition()
+                    } else {
+                        cancelTrafficETA()
+                    }
                 }
-            }
-            .overlay(alignment: .topTrailing) {
-                VStack(alignment: .trailing, spacing: 12) {
-                    if let guidance {
-                        HStack(spacing: 14) {
-                            Image(systemName: busy ? "arrow.triangle.2.circlepath" : guidance.maneuverSymbol)
-                                .font(.title2).accessibilityHidden(true)
-                            Divider().frame(height: 40)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(busy ? "Recalculando rota…" : guidance.instruction)
-                                    .font(.title3.weight(.semibold))
-                                if !guidance.distanceLabel.isEmpty {
-                                    Text(guidance.distanceLabel).font(.headline)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.padding(16).mapGlass(RoundedRectangle(cornerRadius: 26))
+                .task(id: network.online == true ? selectedHistoryID : nil) {
+                    guard network.online == true, let entry = selectedHistory else { return }
+                    await recoverDetails(for: entry)
+                }
+                .task(id: waitingForSearch) {
+                    guard waitingForSearch else { return }
+                    while !Task.isCancelled {
+                        do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+                        if network.available && waitingForSearch { lookup() }
                     }
-                    compassButton
-                }.padding(.horizontal, 16).padding(.top, 8)
-            }
-            Group {
-                if let trip = route, let guide = guidance {
-                    VStack(alignment: .trailing, spacing: 10) {
-                        if showRecenter { locationButton.padding(.trailing, 16) }
-                        tripFooter(trip, guide)
-                    }.padding(.bottom, 4)
-                } else if let place {
-                    VStack(alignment: .trailing, spacing: 10) {
-                        if showRecenter { locationButton.padding(.trailing, 16) }
-                        placeCard(place)
-                    }
-                } else {
-                    HStack(alignment: .bottom, spacing: 8) {
-                        searchPanel(height: bounds.size.height)
-                        VStack(spacing: 8) {
-                            if showRecenter { locationButton }
-                            Button { editing = false; showsSettings = true } label: {
-                                Image(systemName: "gearshape").font(.title3)
-                                    .frame(width: mapControlSize, height: mapControlSize).mapGlass(Circle())
-                            }.accessibilityLabel("Configurações")
+                }
+                .overlay(alignment: .topTrailing) {
+                    VStack(alignment: .trailing, spacing: 12) {
+                        if let guidance {
+                            HStack(spacing: 14) {
+                                Image(systemName: busy ? "arrow.triangle.2.circlepath" : guidance.maneuverSymbol)
+                                    .font(.title2).accessibilityHidden(true)
+                                Divider().frame(height: 40)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(busy ? "Recalculando rota…" : guidance.instruction)
+                                        .font(.title3.weight(.semibold))
+                                    if !guidance.distanceLabel.isEmpty {
+                                        Text(guidance.distanceLabel).font(.headline)
+                                    }
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }.padding(16).mapGlass(RoundedRectangle(cornerRadius: 26))
                         }
-                    }.padding(.horizontal, 12).padding(.bottom, 4)
+                        compassButton
+                    }.padding(.horizontal, 16).padding(.top, 8)
                 }
+                Group {
+                    if let trip = route, let guide = guidance {
+                        VStack(alignment: .trailing, spacing: 10) {
+                            if showRecenter { locationButton.padding(.trailing, 16) }
+                            tripFooter(trip, guide)
+                        }.padding(.bottom, 4)
+                    } else if let place {
+                        VStack(alignment: .trailing, spacing: 10) {
+                            if showRecenter { locationButton.padding(.trailing, 16) }
+                            placeCard(place)
+                        }
+                    } else {
+                        HStack(alignment: .bottom, spacing: 8) {
+                            searchPanel(height: bounds.size.height)
+                            VStack(spacing: 8) {
+                                if showRecenter { locationButton }
+                                Button {
+                                    editing = false
+                                    showsSettings = true
+                                } label: {
+                                    Image(systemName: "gearshape").font(.title3)
+                                        .frame(width: mapControlSize, height: mapControlSize).mapGlass(Circle())
+                                }.accessibilityLabel("Configurações")
+                            }
+                        }.padding(.horizontal, 12).padding(.bottom, 4)
+                    }
+                }
+                .background(GeometryReader { geometry in
+                    Color.clear.preference(key: BottomPanelHeight.self, value: geometry.size.height)
+                })
+                .onPreferenceChange(BottomPanelHeight.self) { bottomPanelHeight = $0 }
+                .environment(\.colorScheme, .dark)
+                .tint(.white)
+                .zIndex(1)
             }
-            .background(GeometryReader { geometry in
-                Color.clear.preference(key: BottomPanelHeight.self, value: geometry.size.height)
-            })
-            .onPreferenceChange(BottomPanelHeight.self) { bottomPanelHeight = $0 }
-            .environment(\.colorScheme, .dark)
-            .tint(.white)
-            .zIndex(1)
-        }
         }
     }
 
@@ -296,7 +312,11 @@ struct Explorer: View {
                         Image(systemName: icon).font(.system(size: 30, weight: .semibold))
                     }
                 }.foregroundStyle(.white)
-                    .frame(width: 49, height: 49).background(selectedStyle.map { Color($0.backgroundColor) } ?? (color == .white ? Color(white: 0.30) : color), in: Circle())
+                    .frame(width: 49, height: 49)
+                    .background(
+                        selectedStyle.map { Color($0.backgroundColor) } ?? (color == .white ? Color(white: 0.30) : color),
+                        in: Circle()
+                    )
                     .frame(maxWidth: .infinity).accessibilityHidden(true)
                 Button {
                     editing = false
@@ -444,7 +464,11 @@ struct Explorer: View {
                 }), prompt: Text("Buscar no mapa").foregroundColor(.white.opacity(0.95)))
                 .foregroundStyle(.white).focused($editing).submitLabel(.search).onSubmit { editing = false }
                 if !query.isEmpty {
-                    Button { query = ""; lookup(); editing = true } label: {
+                    Button {
+                        query = ""
+                        lookup()
+                        editing = true
+                    } label: {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                     }.accessibilityLabel("Limpar pesquisa")
                 }
@@ -585,7 +609,10 @@ struct Explorer: View {
         busy = !term.isEmpty
         waitingForSearch = false
         guard busy else { return }
-        if network.online == false { pauseSearch(); return }
+        if network.online == false {
+            pauseSearch()
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             guard ticket == generation else { return }
             let request = MKLocalSearch.Request()
@@ -597,7 +624,10 @@ struct Explorer: View {
             job.start { response, error in
                 guard ticket == generation else { return }
                 busy = false
-                if network.online == false || (error as? URLError)?.code == .notConnectedToInternet { pauseSearch(); return }
+                if network.online == false || (error as? URLError)?.code == .notConnectedToInternet {
+                    pauseSearch()
+                    return
+                }
                 results = response?.mapItems ?? []
                 if results.isEmpty {
                     message = error == nil || (error as? MKError)?.code == .placemarkNotFound
@@ -717,7 +747,10 @@ struct Explorer: View {
               abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
         guidance?.update(fix)
         if let guidance { voice.update(guidance) }
-        if guidance?.arrived == true { activeDestination = ""; cancelTrafficETA() }
+        if guidance?.arrived == true {
+            activeDestination = ""
+            cancelTrafficETA()
+        }
         guard guidance?.offRoute == true else {
             if directions != nil || !message.isEmpty { cancelRouteRequest() }
             refreshTrafficETA(to: destination)
