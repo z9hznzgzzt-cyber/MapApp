@@ -43,10 +43,17 @@ def record(label, speed):
 def drive(label, a, b, speed):
     dy = (b[0] - a[0]) * 111195
     dx = (b[1] - a[1]) * 111195 * math.cos(math.radians(a[0]))
-    subprocess.run([*location, "start", f"--speed={speed}", "--interval=0.5",
-                    coordinate(a), coordinate(b)], check=True, timeout=20)
-    record(label, speed)
-    time.sleep(math.hypot(dx, dy) / speed + 0.55)
+    process = subprocess.Popen([*location, "start", f"--speed={speed}", "--interval=0.5",
+                                coordinate(a), coordinate(b)])
+    try:
+        record(label, speed)
+        time.sleep(math.hypot(dx, dy) / speed + 0.55)
+        if process.poll() not in (None, 0):
+            raise subprocess.CalledProcessError(process.returncode, process.args)
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
     captures.append(subprocess.Popen([*sim, "io", args.device, "screenshot",
                                       str(output / f"{label}.png")]))
 
