@@ -179,11 +179,11 @@ struct Explorer: View {
                 .task {
                     guard ProcessInfo.processInfo.arguments.contains("-ui-motion-probe"), route == nil else { return }
                     let trip = TripRoute(cameraFixture: [
-                        .init(latitude: 37.3317, longitude: -122.0301),
-                        .init(latitude: 37.3328, longitude: -122.0301),
-                        .init(latitude: 37.3328, longitude: -122.0286),
-                        .init(latitude: 37.3317, longitude: -122.0286),
-                        .init(latitude: 37.3317, longitude: -122.0266)
+                        .init(latitude: 37.752184, longitude: -122.419499),
+                        .init(latitude: 37.752309, longitude: -122.417374),
+                        .init(latitude: 37.750712, longitude: -122.417221),
+                        .init(latitude: 37.750778, longitude: -122.416129),
+                        .init(latitude: 37.751545, longitude: -122.416204)
                     ])
                     place = trip.destination.item
                     route = trip
@@ -1019,6 +1019,8 @@ private struct Satellite: UIViewRepresentable {
         var lastNorthReset: Int?
         let cameraProbe = MotionCameraProbe()
         private let nativeFollow = ProcessInfo.processInfo.arguments.contains("-ui-motion-native")
+        private let fixedCamera = ProcessInfo.processInfo.arguments.contains("-ui-motion-fixed")
+        private let centerOnly = ProcessInfo.processInfo.arguments.contains("-ui-motion-center")
         private var reportedHeading: CLLocationDirection?
         var onAutomaticRecenter: (() -> Void)?
         private var automaticReturn: Task<Void, Never>?
@@ -1067,7 +1069,8 @@ private struct Satellite: UIViewRepresentable {
             camera.centerCoordinateDistance = Satellite.navigationDistance
             camera.heading = pose.heading
             frameLocation(camera, on: map)
-            map.setCamera(camera, animated: false)
+            if centerOnly { map.setCenter(camera.centerCoordinate, animated: false) }
+            else { map.setCamera(camera, animated: false) }
             navigationPose = pose
 
             let now = CACurrentMediaTime()
@@ -1207,6 +1210,7 @@ private struct Satellite: UIViewRepresentable {
                   (0...45).contains(position.horizontalAccuracy),
                   abs(position.timestamp.timeIntervalSinceNow) < 5,
                   lastNavigationFix.map({ position.timestamp > $0.timestamp }) ?? true else { return }
+            if fixedCamera { return }
             let previous = lastNavigationFix
             lastNavigationFix = position
             if nativeFollow {
@@ -1375,13 +1379,23 @@ private struct Satellite: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    static func dismantleUIView(_ map: MKMapView, coordinator: Coordinator) {
+    static func dismantleUIView(_ host: UIView, coordinator: Coordinator) {
         coordinator.disconnect()
-        map.delegate = nil
+        (host.subviews.first as? MKMapView)?.delegate = nil
     }
 
-    func makeUIView(context: Context) -> MKMapView {
+    func makeUIView(context: Context) -> UIView {
+        let host = UIView()
         let map = MKMapView()
+        map.translatesAutoresizingMaskIntoConstraints = false
+        map.insetsLayoutMarginsFromSafeArea = false
+        host.addSubview(map)
+        NSLayoutConstraint.activate([
+            map.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            map.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            map.topAnchor.constraint(equalTo: host.topAnchor),
+            map.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+        ])
         updateMapStyle(map, state: context.coordinator)
         map.showsUserLocation = true
         let touchObserver = MapTouchObserver(target: nil, action: nil)
@@ -1398,7 +1412,7 @@ private struct Satellite: UIViewRepresentable {
         map.addGestureRecognizer(UILongPressGestureRecognizer(target: context.coordinator,
             action: #selector(Coordinator.dropPin(_:))))
         map.camera = requestedCamera()
-        return map
+        return host
     }
 
     private func updateMapStyle(_ map: MKMapView, state: Coordinator) {
@@ -1433,7 +1447,8 @@ private struct Satellite: UIViewRepresentable {
         return camera(at: origin, distance: 450)
     }
 
-    func updateUIView(_ map: MKMapView, context: Context) {
+    func updateUIView(_ host: UIView, context: Context) {
+        guard let map = host.subviews.first as? MKMapView else { return }
         let state = context.coordinator
         updateMapStyle(map, state: state)
         let useMapInset = ProcessInfo.processInfo.arguments.contains("-ui-motion-inset")
@@ -2055,7 +2070,7 @@ private final class MotionCameraProbe: NSObject {
         self.map = map
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let log = directory.appendingPathComponent("camera-motion.csv")
-        let header = "time,fixTime,lat,lon,course,speed,heading,camLat,camLon,x,y,width,height,bottom,pitch,distance,centerX,centerY,nativeDotX,nativeDotY\n"
+        let header = "time,fixTime,lat,lon,course,speed,heading,camLat,camLon,x,y,width,height,bottom,pitch,distance,centerX,centerY,nativeDotX,nativeDotY,boundsX,boundsY,winX,winY,frameY,safeTop,safeBottom\n"
         try? Data(header.utf8).write(to: log)
         out = try? FileHandle(forWritingTo: log)
         try? out?.seekToEnd()
@@ -2086,6 +2101,7 @@ private final class MotionCameraProbe: NSObject {
         let dot = map.convert(gps.coordinate, toPointTo: map)
         let camera = map.camera
         let center = map.convert(camera.centerCoordinate, toPointTo: map)
+        let windowDot = map.convert(gps.coordinate, toPointTo: map.window)
         let nativeDot = map.view(for: map.userLocation).map {
             $0.convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: map)
         }
@@ -2094,7 +2110,9 @@ private final class MotionCameraProbe: NSObject {
                    camera.centerCoordinate.latitude, camera.centerCoordinate.longitude, Double(dot.x),
                    Double(dot.y), Double(map.bounds.width), Double(map.bounds.height),
                    Double(map.delegate.flatMap { ($0 as? Satellite.Coordinator)?.navigationControlsInset } ?? 0), Double(camera.pitch), camera.centerCoordinateDistance,
-                   Double(center.x), Double(center.y), Double(nativeDot?.x ?? .nan), Double(nativeDot?.y ?? .nan)]
+                   Double(center.x), Double(center.y), Double(nativeDot?.x ?? .nan), Double(nativeDot?.y ?? .nan),
+                   Double(map.bounds.minX), Double(map.bounds.minY), Double(windowDot.x), Double(windowDot.y),
+                   Double(map.frame.minY), Double(map.safeAreaInsets.top), Double(map.safeAreaInsets.bottom)]
         rows.append(row.map { String($0) }.joined(separator: ","))
         if rows.count >= 30 { flush() }
     }

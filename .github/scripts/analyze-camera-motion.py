@@ -74,5 +74,6 @@ pauses.append(track[-1]["time"] - unchanged_since)
 print("camera center frame distance p50/p95/max (m)", *(quantile(camera_steps, q) for q in (.5, .95, 1)))
 print("camera center unchanged for >= 100 ms", sum(d >= .1 for d in pauses), "longest pause (s)", quantile(pauses, 1))
 print("lowest/highest dot y", quantile([y for _, y in positions],0), quantile([y for _, y in positions],1))
+print("map bounds and center Y", [(quantile([r[key] for r in track], 0), quantile([r[key] for r in track], .5), quantile([r[key] for r in track], 1)) for key in ("boundsY", "frameY", "centerY", "safeTop", "safeBottom")])
 print("sample first/middle/last", track[0], track[len(track)//2], track[-1])
 
