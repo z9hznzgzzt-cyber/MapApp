@@ -151,7 +151,7 @@ struct Explorer: View {
                         route: route,
                         guidance: guidance,
                         focus: cameraRequest.target,
-                        visiblePOICoordinate: visiblePOICoordinate,
+                        visiblePOICoordinate: route == nil ? visiblePOICoordinate : nil,
                         pinTitle: pinTitle,
                         showTrafficLayer: showTrafficLayer,
                         northReset: northReset,
@@ -159,7 +159,7 @@ struct Explorer: View {
                         onRecenterVisibility: { showRecenter = $0 },
                         onHeadingChange: { cameraHeading = $0 },
                         onAutomaticRecenter: {
-                            if visiblePOICoordinate == nil { focusMap(.location) }
+                            if route != nil || visiblePOICoordinate == nil { focusMap(.location) }
                         },
                         onPick: pickOnMap
                     )
