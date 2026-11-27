@@ -287,6 +287,7 @@ struct Explorer: View {
                     .font(.headline)
                     .frame(width: 50, height: 50)
                     .mapGlass(Circle(), interactive: true)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Modo de visualização do mapa")
