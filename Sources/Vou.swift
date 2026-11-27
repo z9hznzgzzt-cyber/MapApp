@@ -1440,6 +1440,7 @@ private struct Satellite: UIViewRepresentable {
             map.bottomAnchor.constraint(equalTo: host.bottomAnchor)
         ])
         updateMapStyle(map, state: context.coordinator)
+        map.showsCompass = false
         map.showsUserLocation = true
         let touchObserver = MapTouchObserver(target: nil, action: nil)
         touchObserver.cancelsTouchesInView = false
