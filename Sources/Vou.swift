@@ -129,6 +129,7 @@ struct Explorer: View {
     @State private var nextReroute = Date.distantPast
     @State private var geocoder: CLGeocoder?
     @State private var selectedStyle: MKIconStyle?
+    @State private var visiblePOICoordinate: CLLocationCoordinate2D?
     @State private var pinTitle: String?
     @State private var pinDetails: String?
     @State private var pinAddress: String?
@@ -150,13 +151,16 @@ struct Explorer: View {
                         route: route,
                         guidance: guidance,
                         focus: cameraRequest.target,
+                        visiblePOICoordinate: visiblePOICoordinate,
                         pinTitle: pinTitle,
                         showTrafficLayer: showTrafficLayer,
                         northReset: northReset,
                         attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,
                         onRecenterVisibility: { showRecenter = $0 },
                         onHeadingChange: { cameraHeading = $0 },
-                        onAutomaticRecenter: { focusMap(.location) },
+                        onAutomaticRecenter: {
+                            if visiblePOICoordinate == nil { focusMap(.location) }
+                        },
                         onPick: pickOnMap
                     )
                         .id(cameraRequest.id)
@@ -545,14 +549,15 @@ struct Explorer: View {
         let pin = MKMapItem(placemark: MKPlacemark(coordinate: point))
         pin.name = feature?.title ?? "Pino marcado"
         place = pin
-        focusMap(.place(point))
         if let feature {
+            visiblePOICoordinate = point
             MKMapItemRequest(mapFeatureAnnotation: feature).getMapItem { item, _ in
                 guard ticket == generation, place === pin, directions == nil, route == nil,
                       let item else { return }
                 place = item
             }
         } else {
+            focusMap(.place(point))
             let location = CLLocation(latitude: point.latitude, longitude: point.longitude)
             let service = CLGeocoder()
             geocoder = service
@@ -585,6 +590,7 @@ struct Explorer: View {
     }
 
     private func clearPinAddress() {
+        visiblePOICoordinate = nil
         selectedStyle = nil
         geocoder?.cancelGeocode()
         geocoder = nil
@@ -967,6 +973,7 @@ private struct Satellite: UIViewRepresentable {
     let route: TripRoute?
     let guidance: Guidance?
     let focus: MapFocusRequest.Target
+    let visiblePOICoordinate: CLLocationCoordinate2D?
 
     private static let navigationDistance: CLLocationDistance = 200
     private static let navigationPitch: CGFloat = 55
@@ -1497,7 +1504,8 @@ private struct Satellite: UIViewRepresentable {
         updateMapStyle(map, state: state)
         let bottomInset = attributionInset
         state.navigationControlsInset = attributionInset
-        let marginsChanged = abs(map.layoutMargins.bottom - bottomInset) > 1
+        // Changing MapKit's margins can shift the camera even without a camera request.
+        let marginsChanged = visiblePOICoordinate == nil && abs(map.layoutMargins.bottom - bottomInset) > 1
         if marginsChanged {
             var margins = map.layoutMargins
             margins.bottom = bottomInset
@@ -1523,7 +1531,7 @@ private struct Satellite: UIViewRepresentable {
             state.pin = nil
             if let place {
                 let pin = MKPointAnnotation()
-                pin.coordinate = focus.placeCoordinate ?? place.placemark.coordinate
+                pin.coordinate = visiblePOICoordinate ?? focus.placeCoordinate ?? place.placemark.coordinate
                 pin.title = place.name
                 state.pin = pin
                 map.addAnnotation(pin)
@@ -1563,7 +1571,7 @@ private struct Satellite: UIViewRepresentable {
 
         if shouldResetNorth {
             state.resetNorth(on: map)
-        } else if !firstUpdate, state.following {
+        } else if !firstUpdate, state.following, visiblePOICoordinate == nil {
             if route != nil {
                 state.updateNavigationCamera(on: map)
             } else {
