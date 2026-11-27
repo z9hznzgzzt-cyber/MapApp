@@ -24,12 +24,7 @@ workflows:
           ipas=(build/ios/ipa/*.ipa)
           test "${#ipas[@]}" -eq 1
           unzip -tq "${ipas[0]}"
-          unzip -Z1 "${ipas[0]}" | grep -E '^Payload/[^/]+[.]app/_CodeSignature/CodeResources
-          mkdir -p dist
-          cp "${ipas[0]}" dist/Overlane.ipa
-    artifacts:
-      - dist/Overlane.ipa
-
+          unzip -Z1 "${ipas[0]}" | grep -E '^Payload/[^/]+[.]app/_CodeSignature/CodeResources$'
           mkdir -p dist
           cp "${ipas[0]}" dist/Overlane.ipa
     artifacts:
