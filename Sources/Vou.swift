@@ -1024,6 +1024,8 @@ private struct Satellite: UIViewRepresentable {
         private var navigationBottomInset: CGFloat = 0
         var navigationControlsInset: CGFloat = 0
         private var lastFramingSample: CFTimeInterval = 0
+        private var applyingNavigationPose = false
+        private var lastCompassUpdate: CFTimeInterval = 0
         let navigationMarker: UIView = {
             let marker = UIView(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
             marker.backgroundColor = .systemBlue
@@ -1048,9 +1050,13 @@ private struct Satellite: UIViewRepresentable {
                 navigationMarker.isHidden = true
                 return
             }
-            let point = map.convert(coordinate, toPointTo: host)
-            navigationMarker.center = point
-            navigationMarker.isHidden = !host.bounds.contains(point)
+            positionNavigationMarker(at: map.convert(coordinate, toPointTo: host), in: host.bounds)
+        }
+
+        private func positionNavigationMarker(at point: CGPoint, in bounds: CGRect) {
+            if navigationMarker.center != point { navigationMarker.center = point }
+            let hidden = !bounds.contains(point)
+            if navigationMarker.isHidden != hidden { navigationMarker.isHidden = hidden }
         }
 
         func stopNavigationCamera() {
@@ -1071,37 +1077,41 @@ private struct Satellite: UIViewRepresentable {
 
         private func showNavigationPose(_ pose: NavigationPose, on map: MKMapView) {
             let camera = map.camera
+            let delta = abs((pose.heading - camera.heading + 540).truncatingRemainder(dividingBy: 360) - 180)
+            let needsCameraUpdate = delta >= 0.75 || abs(camera.pitch - Satellite.navigationPitch) > 0.5 ||
+                abs(camera.centerCoordinateDistance - Satellite.navigationDistance) > 1
             camera.centerCoordinate = pose.point.coordinate
             camera.pitch = Satellite.navigationPitch
             camera.centerCoordinateDistance = Satellite.navigationDistance
             camera.heading = pose.heading
             frameLocation(camera, on: map)
-            let current = map.camera
-            let delta = abs((pose.heading - current.heading + 540).truncatingRemainder(dividingBy: 360) - 180)
-            if delta >= 0.75 || abs(current.pitch - camera.pitch) > 0.5 ||
-                abs(current.centerCoordinateDistance - camera.centerCoordinateDistance) > 1 {
+            applyingNavigationPose = true
+            defer { applyingNavigationPose = false }
+            if needsCameraUpdate {
                 map.setCamera(camera, animated: false)
             } else {
                 map.setCenter(camera.centerCoordinate, animated: false)
             }
             navigationPose = pose
+            if needsCameraUpdate { reportHeading(camera.heading, throttled: true) }
 
-            guard let location = map.userLocation.location else { return }
-            let dot = map.convert(location.coordinate, toPointTo: map)
+            guard let location = map.userLocation.location, let host = navigationMarker.superview else { return }
+            let dot = map.convert(location.coordinate, toPointTo: host)
             let viewport = map.bounds.inset(by: UIEdgeInsets(top: 16, left: 12,
                                                             bottom: navigationControlsInset + 12, right: 12))
             guard !viewport.isEmpty else { return }
             let offset = navigationFramingOffset ?? 0
             if !viewport.contains(dot) {
                 // A GPS update during a turn can move the dot farther than the interpolated camera.
-                camera.centerCoordinate = location.coordinate
                 map.setCenter(location.coordinate, animated: false)
+                positionNavigationMarker(at: map.convert(location.coordinate, toPointTo: host), in: host.bounds)
                 navigationPose = NavigationPose(point: MKMapPoint(location.coordinate), heading: pose.heading)
                 navigationFramingOffset = offset * 0.6
                 stopNavigationCamera()
                 return
             }
 
+            positionNavigationMarker(at: dot, in: host.bounds)
             let now = CACurrentMediaTime()
             guard now - lastFramingSample >= 0.25 else { return }
             lastFramingSample = now
@@ -1128,7 +1138,10 @@ private struct Satellite: UIViewRepresentable {
             let angle = (to.heading - from.heading + 540).truncatingRemainder(dividingBy: 360) - 180
             let heading = (from.heading + angle * fraction + 360).truncatingRemainder(dividingBy: 360)
             showNavigationPose(NavigationPose(point: MKMapPoint(x: x, y: y), heading: heading), on: map)
-            if fraction >= 1 { stopNavigationCamera() }
+            if fraction >= 1 {
+                reportHeading(map.camera.heading)
+                stopNavigationCamera()
+            }
         }
 
         func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
@@ -1327,19 +1340,26 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+            guard !applyingNavigationPose else { return }
             if route != nil { updateNavigationMarker(on: mapView) }
-            let heading = mapView.camera.heading
+            reportHeading(mapView.camera.heading)
+            updateVisibility(mapView)
+        }
+
+        private func reportHeading(_ heading: CLLocationDirection, throttled: Bool = false) {
+            let now = CACurrentMediaTime()
+            guard !throttled || now - lastCompassUpdate >= 0.1 else { return }
             let delta = reportedHeading.map {
                 abs((heading - $0 + 540).truncatingRemainder(dividingBy: 360) - 180)
             }
             if delta.map({ $0 >= 1 }) ?? true {
+                lastCompassUpdate = now
                 reportedHeading = heading
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.reportedHeading == heading else { return }
                     self.onHeadingChange?(heading)
                 }
             }
-            updateVisibility(mapView)
         }
 
 
