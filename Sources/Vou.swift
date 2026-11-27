@@ -161,7 +161,7 @@ struct Explorer: View {
                     )
                         .id(cameraRequest.id)
                 }
-                .ignoresSafeArea(.container, edges: [.top, .bottom])
+                .ignoresSafeArea(.all, edges: [.top, .bottom])
                 .sheet(isPresented: $showsSettings) { NavigationSettings() }
                 .onChange(of: speechEnabled) { enabled in
                     if !enabled { voice.reset() }
