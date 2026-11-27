@@ -130,6 +130,7 @@ struct Explorer: View {
     @State private var geocoder: CLGeocoder?
     @State private var selectedStyle: MKIconStyle?
     @State private var visiblePOICoordinate: CLLocationCoordinate2D?
+    @AppStorage("mapShowsPerspective") private var showsPerspective = true
     @State private var pinTitle: String?
     @State private var pinDetails: String?
     @State private var pinAddress: String?
@@ -152,6 +153,7 @@ struct Explorer: View {
                         guidance: guidance,
                         focus: cameraRequest.target,
                         visiblePOICoordinate: route == nil ? visiblePOICoordinate : nil,
+                        showsPerspective: showsPerspective,
                         pinTitle: pinTitle,
                         showTrafficLayer: showTrafficLayer,
                         northReset: northReset,
@@ -226,19 +228,19 @@ struct Explorer: View {
                 Group {
                     if let trip = route, let guide = guidance {
                         VStack(alignment: .trailing, spacing: 10) {
-                            if showRecenter { locationButton.padding(.trailing, 16) }
+                            mapViewControls.padding(.trailing, 16)
                             tripFooter(trip, guide)
                         }.padding(.bottom, 4)
                     } else if let place {
                         VStack(alignment: .trailing, spacing: 10) {
-                            if showRecenter { locationButton.padding(.trailing, 16) }
+                            mapViewControls.padding(.trailing, 16)
                             placeCard(place)
                         }
                     } else {
                         HStack(alignment: .bottom, spacing: 8) {
                             searchPanel(height: bounds.size.height)
                             VStack(spacing: 8) {
-                                if showRecenter { locationButton }
+                                mapViewControls
                                 Button {
                                     editing = false
                                     showsSettings = true
@@ -275,6 +277,22 @@ struct Explorer: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Voltar ao norte")
         .accessibilityValue(Text("\(Int(cameraHeading.rounded()) % 360) graus"))
+    }
+
+    private var mapViewControls: some View {
+        VStack(spacing: 8) {
+            Button { showsPerspective.toggle() } label: {
+                Text(showsPerspective ? "3D" : "2D")
+                    .font(.headline)
+                    .frame(width: 50, height: 50)
+                    .mapGlass(Circle(), interactive: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Modo de visualização do mapa")
+            .accessibilityValue(showsPerspective ? "3D" : "2D")
+            .accessibilityHint(showsPerspective ? "Alterna para a vista de cima" : "Alterna para a vista em perspectiva")
+            if showRecenter { locationButton }
+        }
     }
 
     private var locationButton: some View {
@@ -974,13 +992,14 @@ private struct Satellite: UIViewRepresentable {
     let guidance: Guidance?
     let focus: MapFocusRequest.Target
     let visiblePOICoordinate: CLLocationCoordinate2D?
+    let showsPerspective: Bool
 
     private static let navigationDistance: CLLocationDistance = 200
     private static let navigationPitch: CGFloat = 55
 
-    private static func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
-        MKMapCamera(lookingAtCenter: coordinate, fromDistance: navigationDistance,
-                    pitch: navigationPitch, heading: heading)
+    private func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
+        MKMapCamera(lookingAtCenter: coordinate, fromDistance: Self.navigationDistance,
+                    pitch: showsPerspective ? Self.navigationPitch : 0, heading: heading)
     }
 
     let pinTitle: String?
@@ -1001,6 +1020,7 @@ private struct Satellite: UIViewRepresentable {
         var isFirstUpdate = true
         private var locationAnchor: CLLocation?
         var showingTraffic: Bool?
+        var showsPerspective = true
         var manuallyExploring = false
         var visibility = false
         var origin: CLLocationCoordinate2D?
@@ -1090,10 +1110,11 @@ private struct Satellite: UIViewRepresentable {
         private func showNavigationPose(_ pose: NavigationPose, on map: MKMapView) {
             let camera = map.camera
             let delta = abs((pose.heading - camera.heading + 540).truncatingRemainder(dividingBy: 360) - 180)
-            let needsCameraUpdate = delta >= 0.75 || abs(camera.pitch - Satellite.navigationPitch) > 0.5 ||
+            let pitch = showsPerspective ? Satellite.navigationPitch : 0
+            let needsCameraUpdate = delta >= 0.75 || abs(camera.pitch - pitch) > 0.5 ||
                 abs(camera.centerCoordinateDistance - Satellite.navigationDistance) > 1
             camera.centerCoordinate = pose.point.coordinate
-            camera.pitch = Satellite.navigationPitch
+            camera.pitch = pitch
             camera.centerCoordinateDistance = Satellite.navigationDistance
             camera.heading = pose.heading
             frameLocation(camera, on: map)
@@ -1155,6 +1176,13 @@ private struct Satellite: UIViewRepresentable {
             if fraction >= 1 {
                 reportHeading(map.camera.heading)
                 stopNavigationCamera()
+            }
+        }
+
+        func updatePerspectiveFraming(on map: MKMapView) {
+            navigationFramingOffset = nil
+            if following, route != nil, let navigationPose {
+                showNavigationPose(navigationPose, on: map)
             }
         }
 
@@ -1467,21 +1495,28 @@ private struct Satellite: UIViewRepresentable {
     }
 
     private func updateMapStyle(_ map: MKMapView, state: Coordinator) {
-        guard state.showingTraffic != showTrafficLayer else { return }
+        let perspectiveChanged = state.showsPerspective != showsPerspective
+        guard state.showingTraffic != showTrafficLayer || perspectiveChanged else { return }
         let previousCamera = map.camera
-        if showTrafficLayer {
-            let configuration = MKHybridMapConfiguration(elevationStyle: .realistic)
-            configuration.showsTraffic = true
+        state.showsPerspective = showsPerspective
+        if showTrafficLayer || !showsPerspective {
+            let configuration = MKHybridMapConfiguration(elevationStyle: showsPerspective ? .realistic : .flat)
+            configuration.showsTraffic = showTrafficLayer
             map.preferredConfiguration = configuration
         } else {
             map.mapType = .hybridFlyover
         }
-        if state.showingTraffic != nil { map.setCamera(previousCamera, animated: false) }
+        map.isPitchEnabled = showsPerspective
+        if state.showingTraffic != nil {
+            if perspectiveChanged { previousCamera.pitch = showsPerspective ? Self.navigationPitch : 0 }
+            map.setCamera(previousCamera, animated: false)
+        }
         state.showingTraffic = showTrafficLayer
+        if perspectiveChanged { state.updatePerspectiveFraming(on: map) }
     }
 
     private func camera(at point: CLLocationCoordinate2D, distance: CLLocationDistance = 750) -> MKMapCamera {
-        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: 55, heading: 0)
+        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: showsPerspective ? Self.navigationPitch : 0, heading: 0)
     }
 
     private func requestedCamera() -> MKMapCamera {
@@ -1493,7 +1528,7 @@ private struct Satellite: UIViewRepresentable {
             } else {
                 routeHeading = nil
             }
-            return Self.navigationCamera(at: origin, heading: location.reliableTravelCourse ?? routeHeading ?? 0)
+            return navigationCamera(at: origin, heading: location.reliableTravelCourse ?? routeHeading ?? 0)
         }
         return camera(at: origin, distance: 450)
     }
