@@ -479,7 +479,9 @@ struct Explorer: View {
             }
         }
         .padding(.horizontal, 6)
-        .mapGlass(RoundedRectangle(cornerRadius: 30), interactive: !panelExpanded)
+        .background {
+            Color.clear.mapGlass(RoundedRectangle(cornerRadius: 30)).allowsHitTesting(false)
+        }
         .onChange(of: editing) { focused in
             if focused && place == nil && route == nil { panelExpanded = true }
         }
@@ -488,13 +490,7 @@ struct Explorer: View {
     private var searchControls: some View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
-                Button { editing = true } label: {
-                    Image(systemName: "magnifyingglass")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Buscar no mapa")
+                Image(systemName: "magnifyingglass")
                 TextField("Buscar no mapa", text: Binding(get: { query }, set: {
                     guard place == nil, route == nil, query != $0 else { return }
                     query = $0
@@ -510,7 +506,7 @@ struct Explorer: View {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                     }.accessibilityLabel("Limpar pesquisa")
                 }
-            }.padding(.leading, 2).padding(.trailing, 16)
+            }.padding(.horizontal, 16)
             if panelExpanded {
                 Button {
                     editing = false
