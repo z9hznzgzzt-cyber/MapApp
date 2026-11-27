@@ -1531,20 +1531,25 @@ private struct Satellite: UIViewRepresentable {
     }
 
     private func updateMapStyle(_ map: MKMapView, state: Coordinator) {
+        let trafficChanged = state.showingTraffic != showTrafficLayer
         let perspectiveChanged = state.showsPerspective != showsPerspective
-        guard state.showingTraffic != showTrafficLayer || perspectiveChanged else { return }
+        guard trafficChanged || perspectiveChanged else { return }
         let previousCamera = map.camera
         state.showsPerspective = showsPerspective
-        if showTrafficLayer || !showsPerspective {
-            let configuration = MKHybridMapConfiguration(elevationStyle: showsPerspective ? .realistic : .flat)
-            configuration.showsTraffic = showTrafficLayer
-            map.preferredConfiguration = configuration
-        } else {
-            map.mapType = .hybridFlyover
-        }
         map.isPitchEnabled = showsPerspective
+        if trafficChanged {
+            if showTrafficLayer {
+                let configuration = MKHybridMapConfiguration(elevationStyle: .realistic)
+                configuration.showsTraffic = true
+                map.preferredConfiguration = configuration
+            } else {
+                map.mapType = .hybridFlyover
+            }
+        }
         if state.showingTraffic != nil {
-            if perspectiveChanged { previousCamera.pitch = showsPerspective ? Self.navigationPitch : 0 }
+            if perspectiveChanged {
+                previousCamera.pitch = showsPerspective ? Self.navigationPitch : 0
+            }
             map.setCamera(previousCamera, animated: false)
         }
         state.showingTraffic = showTrafficLayer
