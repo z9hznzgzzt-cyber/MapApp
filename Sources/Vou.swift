@@ -163,7 +163,7 @@ struct Explorer: View {
                         onAutomaticRecenter: {
                             if route != nil || visiblePOICoordinate == nil { focusMap(.location) }
                         },
-                        onPick: pickOnMap
+                        onPick: { point, feature in pickOnMap(point, feature) }
                     )
                         .id(cameraRequest.id)
                 }
@@ -2241,7 +2241,6 @@ private final class MotionCameraProbe: NSObject {
     }
 }
 
-@MainActor
 private enum SimulatorRegression {
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("-ui-motion-probe") }
     static weak var map: MKMapView?
