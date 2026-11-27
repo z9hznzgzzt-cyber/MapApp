@@ -88,6 +88,7 @@ struct Home: View {
 struct Explorer: View {
     let fix: CLLocation
     @ScaledMetric(relativeTo: .title3) private var mapControlSize = 55.0
+    @ScaledMetric(relativeTo: .title2) private var maneuverIconSize = 22.0 * 4 / 3
     @Environment(\.scenePhase) private var phase
     @AppStorage("activeDestination.v1") private var activeDestination = ""
     @State private var attemptedRefresh = false
@@ -210,16 +211,21 @@ struct Explorer: View {
                     VStack(alignment: .trailing, spacing: 12) {
                         if let guidance {
                             HStack(spacing: 14) {
-                                Image(systemName: busy ? "arrow.triangle.2.circlepath" : guidance.maneuverSymbol)
-                                    .font(.title2).accessibilityHidden(true)
-                                Divider().frame(height: 40)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(busy ? "Recalculando rota…" : guidance.instruction)
-                                        .font(.title3.weight(.semibold))
-                                    if !guidance.distanceLabel.isEmpty {
-                                        Text(guidance.distanceLabel).font(.headline)
+                                VStack(spacing: 4) {
+                                    Image(systemName: busy ? "arrow.triangle.2.circlepath" : guidance.maneuverSymbol)
+                                        .font(.system(size: maneuverIconSize))
+                                        .accessibilityHidden(true)
+                                    let distance = guidance.distanceLabel
+                                    if !distance.isEmpty {
+                                        Text(distance.hasPrefix("Em ") ? String(distance.dropFirst(3)) : distance)
+                                            .font(.title3.weight(.semibold))
+                                            .multilineTextAlignment(.center)
                                     }
-                                }.frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                Divider().frame(height: 40)
+                                Text(busy ? "Recalculando rota…" : guidance.instruction)
+                                    .font(.title3.weight(.semibold))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                             }.padding(16).mapGlass(RoundedRectangle(cornerRadius: 26))
                         }
                         compassButton
