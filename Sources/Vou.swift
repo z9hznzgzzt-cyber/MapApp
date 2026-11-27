@@ -281,6 +281,7 @@ struct Explorer: View {
 
     private var mapViewControls: some View {
         VStack(spacing: 8) {
+            if showRecenter { locationButton }
             Button { showsPerspective.toggle() } label: {
                 Text(showsPerspective ? "3D" : "2D")
                     .font(.headline)
@@ -291,7 +292,6 @@ struct Explorer: View {
             .accessibilityLabel("Modo de visualização do mapa")
             .accessibilityValue(showsPerspective ? "3D" : "2D")
             .accessibilityHint(showsPerspective ? "Alterna para a vista de cima" : "Alterna para a vista em perspectiva")
-            if showRecenter { locationButton }
         }
     }
 
