@@ -380,10 +380,7 @@ struct Explorer: View {
                 Image(systemName: "mappin").accessibilityHidden(true)
                 Text(address)
                     .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
-                Button { navigate(to: item) } label: {
-                    Label("Ir", systemImage: "location.fill").font(.title3.bold())
-                        .padding(.horizontal, 16).frame(minHeight: 50)
-                }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(.green).disabled(busy)
+                goButton { navigate(to: item) }.disabled(busy)
             }.padding(10)
                 .background {
                     let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -400,6 +397,16 @@ struct Explorer: View {
             .padding(.horizontal, 12).padding(.bottom, 4)
     }
 
+    private func goButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label("Ir", systemImage: "location.fill").font(.title3.bold())
+                .padding(.horizontal, 16).frame(minHeight: 50)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .tint(.green)
+    }
+
     private func searchPanel(height: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             searchControls
@@ -407,17 +414,30 @@ struct Explorer: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if route == nil && query.isEmpty && place == nil,
                        let entry = recent.first(where: { $0.id == activeDestination }) {
-                        Button("Retomar viagem para " + entry.name) {
-                            cancelRouteRequest()
-                            clearPinAddress()
-                            let destination = entry.item
-                            selectedHistoryID = entry.id
-                            place = destination
-                            focusMap(.place(destination.placemark.coordinate))
-                            panelExpanded = false
-                            editing = false
-                            restore(destination)
-                            if route == nil && network.online == true { navigate(to: destination) }
+                        Divider().padding(.bottom, 2)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Retomar viagem").font(.headline)
+                                .accessibilityAddTraits(.isHeader)
+                            HStack(spacing: 12) {
+                                Text(entry.name)
+                                    .font(.subheadline)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                goButton {
+                                    cancelRouteRequest()
+                                    clearPinAddress()
+                                    let destination = entry.item
+                                    selectedHistoryID = entry.id
+                                    place = destination
+                                    focusMap(.place(destination.placemark.coordinate))
+                                    panelExpanded = false
+                                    editing = false
+                                    restore(destination)
+                                    if route == nil && network.online == true { navigate(to: destination) }
+                                }
+                                .fixedSize(horizontal: true, vertical: false)
+                                .accessibilityLabel("Retomar viagem para " + entry.name)
+                            }
                         }
                     }
                     if busy { ProgressView() }
@@ -510,7 +530,17 @@ struct Explorer: View {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                     }.accessibilityLabel("Limpar pesquisa")
                 }
-            }.padding(.horizontal, 16)
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, query.isEmpty ? 16 : 4)
+            .frame(minHeight: 44)
+            .background {
+                if panelExpanded {
+                    let shape = Capsule()
+                    shape.fill(.black.opacity(reduceTransparency ? 0.8 : 0.28))
+                        .overlay { shape.strokeBorder(.white.opacity(0.28), lineWidth: 1) }
+                }
+            }
             if panelExpanded {
                 Button {
                     editing = false
@@ -521,7 +551,10 @@ struct Explorer: View {
                     Image(systemName: "chevron.down").frame(width: 44, height: 44)
                 }.accessibilityLabel("Fechar busca")
             }
-        }.font(.title3).frame(minHeight: mapControlSize)
+        }
+        .font(.title3)
+        .frame(minHeight: mapControlSize)
+        .padding(.leading, panelExpanded ? 8 : 0)
     }
 
     private func tripFooter(_ trip: TripRoute, _ guide: Guidance) -> some View {
