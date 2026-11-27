@@ -245,9 +245,12 @@ struct Explorer: View {
                                     editing = false
                                     showsSettings = true
                                 } label: {
-                                    Image(systemName: "gearshape").font(.title3)
-                                        .frame(width: mapControlSize, height: mapControlSize).mapGlass(Circle())
-                                }.accessibilityLabel("Configurações")
+                                    mapControlLabel {
+                                        Image(systemName: "gearshape").font(.title3)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Configurações")
                             }
                         }.padding(.horizontal, 12).padding(.bottom, 4)
                     }
@@ -283,11 +286,9 @@ struct Explorer: View {
         VStack(spacing: 8) {
             if showRecenter { locationButton }
             Button { showsPerspective.toggle() } label: {
-                Text(showsPerspective ? "3D" : "2D")
-                    .font(.headline)
-                    .frame(width: 50, height: 50)
-                    .mapGlass(Circle(), interactive: true)
-                    .contentShape(Rectangle())
+                mapControlLabel {
+                    Text(showsPerspective ? "3D" : "2D").font(.headline)
+                }
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Modo de visualização do mapa")
@@ -298,9 +299,19 @@ struct Explorer: View {
 
     private var locationButton: some View {
         Button { focusMap(.location) } label: {
-            Image(systemName: "location.fill").font(.title3)
-                .frame(width: 50, height: 50).mapGlass(Circle())
-        }.accessibilityLabel("Seguir minha localização")
+            mapControlLabel {
+                Image(systemName: "location.fill").font(.title3)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Seguir minha localização")
+    }
+
+    private func mapControlLabel<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        label()
+            .frame(width: 50, height: 50)
+            .mapGlass(Circle(), interactive: true)
+            .contentShape(Rectangle())
     }
 
     private func focusMap(_ target: MapFocusRequest.Target) {
@@ -468,9 +479,7 @@ struct Explorer: View {
             }
         }
         .padding(.horizontal, 6)
-        .background {
-            Color.clear.mapGlass(RoundedRectangle(cornerRadius: 30)).allowsHitTesting(false)
-        }
+        .mapGlass(RoundedRectangle(cornerRadius: 30), interactive: !panelExpanded)
         .onChange(of: editing) { focused in
             if focused && place == nil && route == nil { panelExpanded = true }
         }
@@ -479,7 +488,13 @@ struct Explorer: View {
     private var searchControls: some View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
+                Button { editing = true } label: {
+                    Image(systemName: "magnifyingglass")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Buscar no mapa")
                 TextField("Buscar no mapa", text: Binding(get: { query }, set: {
                     guard place == nil, route == nil, query != $0 else { return }
                     query = $0
@@ -495,7 +510,7 @@ struct Explorer: View {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                     }.accessibilityLabel("Limpar pesquisa")
                 }
-            }.padding(.horizontal, 16)
+            }.padding(.leading, 2).padding(.trailing, 16)
             if panelExpanded {
                 Button {
                     editing = false
