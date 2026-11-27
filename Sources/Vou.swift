@@ -479,9 +479,7 @@ struct Explorer: View {
             }
         }
         .padding(.horizontal, 6)
-        .background {
-            Color.clear.mapGlass(RoundedRectangle(cornerRadius: 30)).allowsHitTesting(false)
-        }
+        .mapGlass(RoundedRectangle(cornerRadius: 30), interactive: true)
         .onChange(of: editing) { focused in
             if focused && place == nil && route == nil { panelExpanded = true }
         }
