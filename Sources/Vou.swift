@@ -1064,9 +1064,14 @@ private struct Satellite: UIViewRepresentable {
             return marker
         }()
 
+        private var followedCoordinate: CLLocationCoordinate2D? {
+            guard following else { return nil }
+            return navigationPose?.point.coordinate
+        }
+
         func updateNavigationMarker(on map: MKMapView) {
             map.view(for: map.userLocation)?.alpha = route == nil ? 1 : 0
-            guard route != nil, let coordinate = map.userLocation.location?.coordinate,
+            guard route != nil, let coordinate = followedCoordinate ?? map.userLocation.location?.coordinate,
                   let host = navigationMarker.superview else {
                 navigationMarker.isHidden = true
                 return
@@ -1116,19 +1121,21 @@ private struct Satellite: UIViewRepresentable {
             navigationPose = pose
             if needsCameraUpdate { reportHeading(camera.heading, throttled: true) }
 
-            guard let location = map.userLocation.location, let host = navigationMarker.superview else { return }
-            let dot = map.convert(location.coordinate, toPointTo: host)
-            let viewport = map.bounds.inset(by: UIEdgeInsets(top: 16, left: 12,
-                                                            bottom: navigationControlsInset + 12, right: 12))
-            guard !viewport.isEmpty else { return }
+            guard let host = navigationMarker.superview else { return }
+            let coordinate = pose.point.coordinate
+            let dot = map.convert(coordinate, toPointTo: host)
+            let viewport = host.bounds.inset(by: UIEdgeInsets(top: 16, left: 12,
+                                                             bottom: navigationControlsInset + 12, right: 12))
+            guard !viewport.isEmpty else {
+                positionNavigationMarker(at: dot, in: host.bounds)
+                return
+            }
             let offset = navigationFramingOffset ?? 0
-            if !viewport.contains(dot) {
-                // A GPS update during a turn can move the dot farther than the interpolated camera.
-                map.setCenter(location.coordinate, animated: false)
-                positionNavigationMarker(at: map.convert(location.coordinate, toPointTo: host), in: host.bounds)
-                navigationPose = NavigationPose(point: MKMapPoint(location.coordinate), heading: pose.heading)
+            guard viewport.contains(dot) else {
+                // Recover the framing using the same position as the marker.
                 navigationFramingOffset = offset * 0.6
-                stopNavigationCamera()
+                map.setCenter(coordinate, animated: false)
+                positionNavigationMarker(at: map.convert(coordinate, toPointTo: host), in: host.bounds)
                 return
             }
 
@@ -1324,6 +1331,7 @@ private struct Satellite: UIViewRepresentable {
                 if moved && !manuallyExploring {
                     following = false
                     manuallyExploring = true
+                    if route != nil { updateNavigationMarker(on: map) }
                     updateVisibility(map)
                 }
             } else if manuallyExploring {
