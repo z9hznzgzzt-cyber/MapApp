@@ -1054,6 +1054,7 @@ private struct Satellite: UIViewRepresentable {
     let showsPerspective: Bool
 
     private static let navigationDistance: CLLocationDistance = 200
+    private static let maximumNavigationDistance: CLLocationDistance = 300
     private static let navigationPitch: CGFloat = 55
 
     private func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
@@ -1099,8 +1100,11 @@ private struct Satellite: UIViewRepresentable {
         private struct NavigationPose {
             let point: MKMapPoint
             let heading: CLLocationDirection
+            let distance: CLLocationDistance
         }
 
+        private var filteredSpeed: Double?
+        private var stoppedSince: Date?
         private var lastNavigationFix: CLLocation?
         private var navigationHeading: CLLocationDirection?
         private var navigationPose: NavigationPose?
@@ -1108,6 +1112,7 @@ private struct Satellite: UIViewRepresentable {
         private weak var navigationMap: MKMapView?
         private var navigationLink: CADisplayLink?
         private var navigationFramingOffset: Double?
+        private var navigationFramingDistance: CLLocationDistance?
         private var navigationViewport: CGRect = .null
         private var navigationBottomInset: CGFloat = 0
         var navigationControlsInset: CGFloat = 0
@@ -1173,10 +1178,10 @@ private struct Satellite: UIViewRepresentable {
             let delta = abs((pose.heading - camera.heading + 540).truncatingRemainder(dividingBy: 360) - 180)
             let pitch = showsPerspective ? Satellite.navigationPitch : 0
             let needsCameraUpdate = delta >= 0.75 || abs(camera.pitch - pitch) > 0.5 ||
-                abs(camera.centerCoordinateDistance - Satellite.navigationDistance) > 1
+                abs(camera.centerCoordinateDistance - pose.distance) >= 0.5
             camera.centerCoordinate = pose.point.coordinate
             camera.pitch = pitch
-            camera.centerCoordinateDistance = Satellite.navigationDistance
+            camera.centerCoordinateDistance = pose.distance
             camera.heading = pose.heading
             frameLocation(camera, on: map)
             applyingNavigationPose = true
@@ -1233,7 +1238,8 @@ private struct Satellite: UIViewRepresentable {
             let y = from.point.y + (to.point.y - from.point.y) * fraction
             let angle = (to.heading - from.heading + 540).truncatingRemainder(dividingBy: 360) - 180
             let heading = (from.heading + angle * fraction + 360).truncatingRemainder(dividingBy: 360)
-            showNavigationPose(NavigationPose(point: MKMapPoint(x: x, y: y), heading: heading), on: map)
+            let distance = from.distance + (to.distance - from.distance) * fraction
+            showNavigationPose(NavigationPose(point: MKMapPoint(x: x, y: y), heading: heading, distance: distance), on: map)
             if fraction >= 1 {
                 reportHeading(map.camera.heading)
                 stopNavigationCamera()
@@ -1274,6 +1280,9 @@ private struct Satellite: UIViewRepresentable {
                 navigationBottomInset = navigationControlsInset
                 navigationFramingOffset = nil
             }
+            if let offset = navigationFramingOffset, let previousDistance = navigationFramingDistance, previousDistance > 0 {
+                navigationFramingOffset = offset * distance / previousDistance
+            }
             var offset = route == nil ? distance * 0.34 : navigationFramingOffset ?? distance * 0.15
             if route == nil || navigationFramingOffset == nil {
                 let currentCamera = map.camera
@@ -1290,7 +1299,10 @@ private struct Satellite: UIViewRepresentable {
                     }
                 }
             }
-            if route != nil { navigationFramingOffset = offset }
+            if route != nil {
+                navigationFramingOffset = offset
+                navigationFramingDistance = distance
+            }
             let target = camera.centerCoordinate
             let point = MKMapPoint(target)
             let bearing = camera.heading * .pi / 180
@@ -1319,7 +1331,7 @@ private struct Satellite: UIViewRepresentable {
             }
             navigationHeading = 0
             if let navigationPose {
-                self.navigationPose = NavigationPose(point: navigationPose.point, heading: 0)
+                self.navigationPose = NavigationPose(point: navigationPose.point, heading: 0, distance: navigationPose.distance)
             }
             map.setCamera(camera, animated: true)
         }
@@ -1333,7 +1345,8 @@ private struct Satellite: UIViewRepresentable {
                 return
             }
 
-            let target = NavigationPose(point: transition?.to.point ?? pose.point, heading: heading)
+            let target = NavigationPose(point: transition?.to.point ?? pose.point, heading: heading,
+                                        distance: transition?.to.distance ?? pose.distance)
             animateNavigationCamera(on: map, from: pose, to: target, duration: 0.35)
         }
 
@@ -1378,23 +1391,57 @@ private struct Satellite: UIViewRepresentable {
                 }
             }
 
-            let target = NavigationPose(point: point, heading: navigationNorthUp ? 0 : heading)
+            let interval = previous.map { position.timestamp.timeIntervalSince($0.timestamp) } ?? 0
+            let duration = max(0.15, min(1, interval))
+            let currentDistance = navigationPose?.distance ?? Satellite.navigationDistance
+            let desiredDistance = desiredNavigationDistance(at: position, interval: interval)
+            let distanceChange = desiredDistance - currentDistance
+            let distance = currentDistance + max(-20 * duration, min(45 * duration, distanceChange))
+            let target = NavigationPose(point: point, heading: navigationNorthUp ? 0 : heading,
+                                        distance: distance)
             navigationHeading = heading
             locationAnchor = CLLocation(latitude: position.coordinate.latitude, longitude: position.coordinate.longitude)
-            guard let from = navigationPose, let previous else {
+            guard let from = navigationPose, previous != nil else {
                 showNavigationPose(target, on: map)
                 return
             }
             let angle = abs((target.heading - from.heading + 540).truncatingRemainder(dividingBy: 360) - 180)
-            guard from.point.distance(to: point) >= 0.35 || angle >= 1 else { return }
+            guard from.point.distance(to: point) >= 0.35 || angle >= 1 || abs(distance - from.distance) >= 0.5 else { return }
             if from.point.distance(to: point) > 65 {
                 stopNavigationCamera()
                 showNavigationPose(target, on: map)
                 return
             }
 
-            let interval = position.timestamp.timeIntervalSince(previous.timestamp)
-            animateNavigationCamera(on: map, from: from, to: target, duration: max(0.15, min(1, interval)))
+            animateNavigationCamera(on: map, from: from, to: target, duration: duration)
+        }
+
+        private func desiredNavigationDistance(at position: CLLocation, interval: TimeInterval) -> CLLocationDistance {
+            if position.speed >= 0 {
+                let sample = min(80, position.speed * 3.6)
+                if sample < 5 {
+                    if stoppedSince == nil { stoppedSince = position.timestamp }
+                } else {
+                    stoppedSince = nil
+                }
+                let briefStop = stoppedSince.map { position.timestamp.timeIntervalSince($0) < 4 } ?? false
+                if let filteredSpeed {
+                    if !briefStop {
+                        let weight = 1 - exp(-min(2, interval) / 1.5)
+                        self.filteredSpeed = filteredSpeed + (sample - filteredSpeed) * weight
+                    }
+                } else {
+                    filteredSpeed = sample
+                }
+            }
+
+            let speed = filteredSpeed ?? 0
+            let distance = Satellite.navigationDistance + 30 * max(0, min(1, (speed - 40) / 20))
+                + 70 * max(0, min(1, (speed - 60) / 20))
+            guard let guidance, let progress = guidance.cameraProgress,
+                  abs(progress.timestamp.timeIntervalSince(position.timestamp)) <= 3 else { return distance }
+            return max(distance, Satellite.navigationDistance
+                       + (Satellite.maximumNavigationDistance - Satellite.navigationDistance) * guidance.maneuverFraming)
         }
 
         private func animateNavigationCamera(on map: MKMapView, from: NavigationPose, to target: NavigationPose,
@@ -1761,7 +1808,8 @@ private struct Guidance {
         let length: Double
     }
     private var segments: [Segment] = []
-    private var maneuvers: [(start: Double, instruction: String)] = []
+    private var maneuvers: [(start: Double, instruction: String, symbol: String)] = []
+    private var framingManeuvers: [Double] = []
     private var length = 0.0
     private var progress = 0.0
     private var lastFix: CLLocation?
@@ -1774,7 +1822,14 @@ private struct Guidance {
     init(route: TripRoute) {
         for step in route.steps {
             if !step.instructions.isEmpty {
-                maneuvers.append((length, step.instructions))
+                let symbol = Self.maneuverSymbol(for: step.instructions)
+                maneuvers.append((length, step.instructions, symbol))
+                switch symbol {
+                case "arrow.turn.up.right", "arrow.turn.up.left", "arrow.triangle.2.circlepath", "arrow.uturn.down":
+                    framingManeuvers.append(length)
+                default:
+                    break
+                }
             }
             let line = step.polyline
             guard line.pointCount > 1 else { continue }
@@ -1858,15 +1913,18 @@ private struct Guidance {
         return (point.coordinate, degrees < 0 ? 360 + degrees : degrees)
     }
 
-    private var next: (start: Double, instruction: String)? {
+    private var next: (start: Double, instruction: String, symbol: String)? {
         // Keep the current instruction through the junction instead of advancing on approach.
         maneuvers.first { $0.start + 3 >= progress && $0.start < length - 2 }
     }
     var maneuverSymbol: String {
         if arrived { return "flag.checkered" }
         if offRoute { return "location.slash" }
-        guard let next else { return "flag.checkered" }
-        let text = next.instruction.folding(options: [.caseInsensitive, .diacriticInsensitive],
+        return next?.symbol ?? "flag.checkered"
+    }
+
+    private static func maneuverSymbol(for instruction: String) -> String {
+        let text = instruction.folding(options: [.caseInsensitive, .diacriticInsensitive],
                                             locale: Locale(identifier: "pt_BR")).lowercased()
         if text.contains("rotatoria") || text.contains("rotunda") || text.contains("roundabout") {
             return "arrow.triangle.2.circlepath"
@@ -1887,6 +1945,12 @@ private struct Guidance {
         }
         if text.contains("em frente") || text.contains("straight") { return "arrow.up" }
         return "signpost.right"
+    }
+
+    var maneuverFraming: Double {
+        guard !arrived, !offRoute, let maneuver = framingManeuvers.first(where: { $0 >= progress - 20 }),
+              maneuver < length - 2 else { return 0 }
+        return max(0, min(1, (150 - (maneuver - progress)) / 90))
     }
 
     var upcomingStart: Double { next?.start ?? length }
