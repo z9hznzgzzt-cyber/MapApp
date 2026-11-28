@@ -95,6 +95,7 @@ struct Explorer: View {
     @State private var showsSettings = false
     @State private var cameraHeading: CLLocationDirection = 0
     @State private var northReset = 0
+    @State private var navigationNorthUp = false
     @State private var showRecenter = false
     @State private var bottomPanelHeight: CGFloat = 60
     @State private var cameraRequest = MapFocusRequest(target: .location)
@@ -158,6 +159,7 @@ struct Explorer: View {
                         pinTitle: pinTitle,
                         showTrafficLayer: showTrafficLayer,
                         northReset: northReset,
+                        navigationNorthUp: navigationNorthUp,
                         attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,
                         onRecenterVisibility: { showRecenter = $0 },
                         onHeadingChange: { cameraHeading = $0 },
@@ -273,7 +275,13 @@ struct Explorer: View {
     }
 
     private var compassButton: some View {
-        Button { northReset &+= 1 } label: {
+        Button {
+            if route != nil {
+                navigationNorthUp.toggle()
+            } else {
+                northReset &+= 1
+            }
+        } label: {
             VStack(spacing: 1) {
                 Image(systemName: "location.north.fill")
                     .rotationEffect(.degrees(-cameraHeading))
@@ -284,7 +292,7 @@ struct Explorer: View {
             .mapGlass(Circle(), interactive: true)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Voltar ao norte")
+        .accessibilityLabel(route != nil && navigationNorthUp ? "Orientar na direção do movimento" : "Voltar ao norte")
         .accessibilityValue(Text("\(Int(cameraHeading.rounded()) % 360) graus"))
     }
 
@@ -583,6 +591,7 @@ struct Explorer: View {
                     activeDestination = ""
                     voice.reset()
                     cancelTrafficETA()
+                    navigationNorthUp = false
                     route = nil
                     guidance = nil
                 } label: {
@@ -674,6 +683,7 @@ struct Explorer: View {
         search?.cancel()
         cancelRouteRequest()
         place = nil
+        navigationNorthUp = false
         route = nil
         guidance = nil
         results = []
@@ -1054,6 +1064,7 @@ private struct Satellite: UIViewRepresentable {
     let pinTitle: String?
     let showTrafficLayer: Bool
     let northReset: Int
+    let navigationNorthUp: Bool
     let attributionInset: CGFloat
     let onRecenterVisibility: (Bool) -> Void
     let onHeadingChange: (CLLocationDirection) -> Void
@@ -1076,6 +1087,7 @@ private struct Satellite: UIViewRepresentable {
         var onVisibility: ((Bool) -> Void)?
         var onHeadingChange: ((CLLocationDirection) -> Void)?
         var lastNorthReset: Int?
+        var navigationNorthUp = false
         private var reportedHeading: CLLocationDirection?
         var onAutomaticRecenter: (() -> Void)?
         private var automaticReturn: Task<Void, Never>?
@@ -1312,6 +1324,19 @@ private struct Satellite: UIViewRepresentable {
             map.setCamera(camera, animated: true)
         }
 
+        func updateNavigationOrientation(on map: MKMapView) {
+            let heading = navigationNorthUp ? 0 : (navigationHeading ?? map.camera.heading)
+            guard following, let pose = navigationPose else {
+                let camera = map.camera
+                camera.heading = heading
+                map.setCamera(camera, animated: true)
+                return
+            }
+
+            let target = NavigationPose(point: transition?.to.point ?? pose.point, heading: heading)
+            animateNavigationCamera(on: map, from: pose, to: target, duration: 0.35)
+        }
+
         func followLocation(on map: MKMapView, to camera: MKMapCamera) {
             guard !touchingMap else { return }
             let point = camera.centerCoordinate
@@ -1353,14 +1378,14 @@ private struct Satellite: UIViewRepresentable {
                 }
             }
 
-            let target = NavigationPose(point: point, heading: heading)
+            let target = NavigationPose(point: point, heading: navigationNorthUp ? 0 : heading)
             navigationHeading = heading
             locationAnchor = CLLocation(latitude: position.coordinate.latitude, longitude: position.coordinate.longitude)
             guard let from = navigationPose, let previous else {
                 showNavigationPose(target, on: map)
                 return
             }
-            let angle = abs((heading - from.heading + 540).truncatingRemainder(dividingBy: 360) - 180)
+            let angle = abs((target.heading - from.heading + 540).truncatingRemainder(dividingBy: 360) - 180)
             guard from.point.distance(to: point) >= 0.35 || angle >= 1 else { return }
             if from.point.distance(to: point) > 65 {
                 stopNavigationCamera()
@@ -1369,7 +1394,12 @@ private struct Satellite: UIViewRepresentable {
             }
 
             let interval = position.timestamp.timeIntervalSince(previous.timestamp)
-            transition = (from, target, CACurrentMediaTime(), max(0.15, min(1, interval)))
+            animateNavigationCamera(on: map, from: from, to: target, duration: max(0.15, min(1, interval)))
+        }
+
+        private func animateNavigationCamera(on map: MKMapView, from: NavigationPose, to target: NavigationPose,
+                                             duration: TimeInterval) {
+            transition = (from, target, CACurrentMediaTime(), duration)
             navigationMap = map
             if navigationLink == nil {
                 let link = CADisplayLink(target: self, selector: #selector(animateNavigationCamera(_:)))
@@ -1582,7 +1612,8 @@ private struct Satellite: UIViewRepresentable {
             } else {
                 routeHeading = nil
             }
-            return navigationCamera(at: origin, heading: location.reliableTravelCourse ?? routeHeading ?? 0)
+            let heading = navigationNorthUp ? 0 : (location.reliableTravelCourse ?? routeHeading ?? 0)
+            return navigationCamera(at: origin, heading: heading)
         }
         return camera(at: origin, distance: 450)
     }
@@ -1590,6 +1621,8 @@ private struct Satellite: UIViewRepresentable {
     func updateUIView(_ host: UIView, context: Context) {
         guard let map = host.subviews.first as? MKMapView else { return }
         let state = context.coordinator
+        let navigationOrientationChanged = state.navigationNorthUp != navigationNorthUp
+        state.navigationNorthUp = navigationNorthUp
         updateMapStyle(map, state: state)
         let bottomInset = attributionInset
         state.navigationControlsInset = attributionInset
@@ -1660,6 +1693,8 @@ private struct Satellite: UIViewRepresentable {
 
         if shouldResetNorth {
             state.resetNorth(on: map)
+        } else if !firstUpdate, navigationOrientationChanged, route != nil {
+            state.updateNavigationOrientation(on: map)
         } else if !firstUpdate, state.following, visiblePOICoordinate == nil {
             if route != nil {
                 state.updateNavigationCamera(on: map)
@@ -1824,7 +1859,8 @@ private struct Guidance {
     }
 
     private var next: (start: Double, instruction: String)? {
-        maneuvers.first { $0.start > progress + 4 && $0.start < length - 2 }
+        // Keep the current instruction through the junction instead of advancing on approach.
+        maneuvers.first { $0.start + 3 >= progress && $0.start < length - 2 }
     }
     var maneuverSymbol: String {
         if arrived { return "flag.checkered" }
@@ -1864,27 +1900,36 @@ private struct Guidance {
     }
     var remaining: Double { arrived ? 0 : max(0, length - progress) }
     var remainingDistanceLabel: String {
-        if remaining >= 1000 { return "\(Int(remaining / 1000)) km" }
-        if remaining == 0 { return "0 m" }
-        let step = remaining < 100 ? 50 : 100
-        let meters = max(step, Int((remaining / Double(step)).rounded()) * step)
-        return meters == 1000 ? "1 km" : "\(meters) m"
+        let meters = Self.roundedDistance(remaining)
+        return Self.distanceText(remaining > 0 ? max(50, meters) : 0)
     }
     func estimatedTravelTime(for route: TripRoute) -> TimeInterval {
         length > 0 ? route.expectedTravelTime * remaining / length : 0
     }
 
+    private static func roundedDistance(_ distance: Double) -> Int {
+        if distance >= 2000 { return Int(distance / 1000) * 1000 }
+        let step = distance >= 100 ? 100 : 50
+        return Int((distance / Double(step)).rounded()) * step
+    }
+
+    private static func distanceText(_ meters: Int) -> String {
+        guard meters >= 1000 else { return "\(meters) m" }
+        let km = meters / 1000
+        let tenths = (meters % 1000) / 100
+        return tenths == 0 ? "\(km) km" : "\(km),\(tenths) km"
+    }
+
+    var instructionIsNow: Bool { Self.roundedDistance(metersToInstruction) == 0 }
+
     func maneuverDistance(spoken: Bool) -> String {
-        let distance = metersToInstruction
-        let step = distance >= 1000 ? 1000 : (distance >= 100 ? 100 : 50)
-        let meters = Int((distance / Double(step)).rounded()) * step
+        let meters = Self.roundedDistance(metersToInstruction)
         if meters == 0 { return "Agora" }
-        if meters >= 1000 {
-            let km = meters / 1000
-            if !spoken { return "Em \(km) km" }
-            return km == 1 ? "Em um quilômetro" : "Em \(km) quilômetros"
-        }
-        return spoken ? "Em \(meters) metros" : "Em \(meters) m"
+        if !spoken { return Self.distanceText(meters) }
+        if meters < 1000 { return "Em \(meters) metros" }
+        if meters == 1000 { return "Em um quilômetro" }
+        if meters < 2000 { return "Em um quilômetro e \(meters - 1000) metros" }
+        return "Em \(meters / 1000) quilômetros"
     }
 
     var distanceLabel: String {
@@ -2113,7 +2158,7 @@ private final class NavigationVoice: ObservableObject {
             nearestStage = -1
         }
         let distance = guide.metersToInstruction
-        let stage = distance <= 35 ? 2 : (distance <= 200 ? 1 : 0)
+        let stage = guide.instructionIsNow ? 3 : (distance <= 35 ? 2 : (distance <= 200 ? 1 : 0))
         guard stage > nearestStage else { return }
         nearestStage = stage
         let cue = guide.maneuverDistance(spoken: true) + ", "
