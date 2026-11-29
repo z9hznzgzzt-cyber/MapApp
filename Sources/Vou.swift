@@ -1808,7 +1808,7 @@ private struct Guidance {
         let length: Double
     }
     private var segments: [Segment] = []
-    private var maneuvers: [(start: Double, instruction: String, symbol: String)] = []
+    private var maneuvers: [(position: Double, instruction: String, symbol: String)] = []
     private var framingManeuvers: [Double] = []
     private var length = 0.0
     private var progress = 0.0
@@ -1821,25 +1821,27 @@ private struct Guidance {
 
     init(route: TripRoute) {
         for step in route.steps {
-            if !step.instructions.isEmpty {
-                let symbol = Self.maneuverSymbol(for: step.instructions)
-                maneuvers.append((length, step.instructions, symbol))
-                switch symbol {
-                case "arrow.turn.up.right", "arrow.turn.up.left", "arrow.triangle.2.circlepath", "arrow.uturn.down":
-                    framingManeuvers.append(length)
-                default:
-                    break
+            let line = step.polyline
+            if line.pointCount > 1 {
+                let points = line.points()
+                for index in 1..<line.pointCount {
+                    let a = points[index - 1], b = points[index]
+                    let distance = a.distance(to: b)
+                    guard distance > 0 else { continue }
+                    segments.append(Segment(a: a, b: b, start: length, length: distance))
+                    length += distance
                 }
             }
-            let line = step.polyline
-            guard line.pointCount > 1 else { continue }
-            let points = line.points()
-            for index in 1..<line.pointCount {
-                let a = points[index - 1], b = points[index]
-                let distance = a.distance(to: b)
-                guard distance > 0 else { continue }
-                segments.append(Segment(a: a, b: b, start: length, length: distance))
-                length += distance
+
+            // The maneuver describes what to do at the end of this approach.
+            guard !step.instructions.isEmpty, line.pointCount > 0 else { continue }
+            let symbol = Self.maneuverSymbol(for: step.instructions)
+            maneuvers.append((length, step.instructions, symbol))
+            switch symbol {
+            case "arrow.turn.up.right", "arrow.turn.up.left", "arrow.triangle.2.circlepath", "arrow.uturn.down":
+                framingManeuvers.append(length)
+            default:
+                break
             }
         }
     }
@@ -1913,9 +1915,9 @@ private struct Guidance {
         return (point.coordinate, degrees < 0 ? 360 + degrees : degrees)
     }
 
-    private var next: (start: Double, instruction: String, symbol: String)? {
+    private var next: (position: Double, instruction: String, symbol: String)? {
         // Keep the current instruction through the junction instead of advancing on approach.
-        maneuvers.first { $0.start + 3 >= progress && $0.start < length - 2 }
+        maneuvers.first { $0.position + 3 >= progress }
     }
     var maneuverSymbol: String {
         if arrived { return "flag.checkered" }
@@ -1953,8 +1955,8 @@ private struct Guidance {
         return max(0, min(1, (150 - (maneuver - progress)) / 90))
     }
 
-    var upcomingStart: Double { next?.start ?? length }
-    var metersToInstruction: Double { max(0, upcomingStart - progress) }
+    var upcomingManeuverPosition: Double { next?.position ?? length }
+    var metersToInstruction: Double { max(0, upcomingManeuverPosition - progress) }
 
     var instruction: String {
         if arrived { return "Você chegou ao destino" }
@@ -2216,9 +2218,9 @@ private final class NavigationVoice: ObservableObject {
             }
             return
         }
-        if announcedDeviation || maneuver != guide.upcomingStart {
+        if announcedDeviation || maneuver != guide.upcomingManeuverPosition {
             announcedDeviation = false
-            maneuver = guide.upcomingStart
+            maneuver = guide.upcomingManeuverPosition
             nearestStage = -1
         }
         let distance = guide.metersToInstruction
