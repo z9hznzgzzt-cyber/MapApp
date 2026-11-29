@@ -1,31 +1,70 @@
 workflows:
-  teste-camera:
-    name: Overlane para iPhone
+  diagnostico-manobras:
+    name: Diagnóstico de manobras
     instance_type: mac_mini_m2
-    max_build_duration: 20
+    max_build_duration: 10
     environment:
       xcode: latest
-      ios_signing:
-        distribution_type: development
-        bundle_identifier: app.topaz5224.elephant1433
     scripts:
-      - name: Gerar projeto e aplicar assinatura
+      - name: Comparar instruções e cruzamentos do MapKit
         script: |
           set -eu
-          command -v xcodegen >/dev/null || brew install xcodegen
-          sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER: com\.pedro\.MapApp/PRODUCT_BUNDLE_IDENTIFIER: app.topaz5224.elephant1433/' project.yml
-          xcodegen generate
-          xcode-project use-profiles
-      - name: Compilar e exportar IPA
-        script: |
-          set -eu
-          xcode-project build-ipa --project MapApp.xcodeproj --scheme MapApp
-          shopt -s nullglob
-          ipas=(build/ios/ipa/*.ipa)
-          test "${#ipas[@]}" -eq 1
-          unzip -tq "${ipas[0]}"
-          unzip -Z1 "${ipas[0]}" | grep -E '^Payload/[^/]+[.]app/_CodeSignature/CodeResources$'
-          mkdir -p dist
-          cp "${ipas[0]}" dist/Overlane.ipa
-    artifacts:
-      - dist/Overlane.ipa
+          cat > /tmp/route-probe.swift <<'SWIFT'
+          import Foundation
+          import MapKit
+          
+          @main struct RouteProbe {
+              static func bearing(_ a: MKMapPoint, _ b: MKMapPoint) -> Double {
+                  atan2(b.x - a.x, a.y - b.y) * 180 / .pi
+              }
+          
+              static func delta(_ from: Double, _ to: Double) -> Int {
+                  Int(((to - from + 540).truncatingRemainder(dividingBy: 360) - 180).rounded())
+              }
+          
+              static func points(_ line: MKPolyline) -> [MKMapPoint] {
+                  (0..<line.pointCount).map { line.points()[$0] }
+              }
+          
+              static func main() async {
+                  let routes: [(String, Double, Double, Double, Double)] = [
+                      ("SF Mission", 37.752184, -122.419499, 37.751545, -122.416204),
+                      ("SF downtown", 37.785152, -122.407029, 37.793682, -122.398647),
+                      ("Fortaleza", -3.774362, -38.562622, -3.766798, -38.553608)
+                  ]
+          
+                  for (name, a, b, c, d) in routes {
+                      let request = MKDirections.Request()
+                      request.source = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: a, longitude: b)))
+                      request.destination = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: c, longitude: d)))
+                      request.transportType = .automobile
+                      do {
+                          guard let route = try await MKDirections(request: request).calculate().routes.first else { continue }
+                          let steps = route.steps.map { (instruction: $0.instructions, points: points($0.polyline)) }
+                          let bearings = steps.map { step in
+                              zip(step.points, step.points.dropFirst()).compactMap { a, b in
+                                  a.distance(to: b) > 1 ? bearing(a, b) : nil
+                              }
+                          }
+                          print("PROBE route \(name), \(steps.count) steps")
+                          var offset = 0.0
+                          for (i, step) in steps.enumerated() {
+                              let previous = bearings[..<i].reversed().compactMap(\.last).first
+                              let following = bearings.dropFirst(i + 1).compactMap(\.first).first
+                              let entry = previous.flatMap { p in bearings[i].first.map { delta(p, $0) } }
+                              let exit = following.flatMap { n in bearings[i].last.map { delta($0, n) } }
+                              let bends = zip(bearings[i], bearings[i].dropFirst()).map { delta($0, $1) }
+                              let strongest = bends.max(by: { abs($0) < abs($1) })
+                              let length = zip(step.points, step.points.dropFirst()).reduce(0.0) { $0 + $1.0.distance(to: $1.1) }
+                              print("PROBE step \(i) [\(Int(offset.rounded()))..\(Int((offset + length).rounded()))] entry=\(entry ?? 999) exit=\(exit ?? 999) inside=\(strongest ?? 999) \(step.instruction)")
+                              offset += length
+                          }
+                      } catch {
+                          print("PROBE error \(name): \(error)")
+                      }
+                  }
+              }
+          }
+          SWIFT
+          xcrun swiftc -parse-as-library /tmp/route-probe.swift -o /tmp/route-probe
+          /tmp/route-probe
