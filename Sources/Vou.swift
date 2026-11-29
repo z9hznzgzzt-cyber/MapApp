@@ -8,8 +8,16 @@ import UIKit.UIGestureRecognizerSubclass
 
 @main
 struct VouApp: App {
+    @Environment(\.scenePhase) private var phase
+
     var body: some Scene {
-        WindowGroup { Home() }
+        WindowGroup {
+            Home()
+                .onAppear { UIApplication.shared.isIdleTimerDisabled = phase == .active }
+                .onChange(of: phase) { phase in
+                    UIApplication.shared.isIdleTimerDisabled = phase == .active
+                }
+        }
     }
 }
 
@@ -90,6 +98,7 @@ struct Explorer: View {
     @ScaledMetric(relativeTo: .title3) private var mapControlSize = 55.0
     @ScaledMetric(relativeTo: .title2) private var maneuverIconSize = 22.0 * 4 / 3
     @Environment(\.scenePhase) private var phase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @AppStorage("activeDestination.v1") private var activeDestination = ""
     @State private var attemptedRefresh = false
     @State private var showsSettings = false
@@ -170,7 +179,7 @@ struct Explorer: View {
                     )
                         .id(cameraRequest.id)
                 }
-                .ignoresSafeArea(.all, edges: [.top, .bottom])
+                .ignoresSafeArea()
                 .sheet(isPresented: $showsSettings) { NavigationSettings() }
                 .onChange(of: speechEnabled) { enabled in
                     if !enabled { voice.reset() }
@@ -242,7 +251,10 @@ struct Explorer: View {
                     } else if let place {
                         VStack(alignment: .trailing, spacing: 10) {
                             mapViewControls.padding(.trailing, 16)
-                            placeCard(place)
+                            ViewThatFits(in: .vertical) {
+                                placeCard(place).fixedSize(horizontal: false, vertical: true)
+                                ScrollView { placeCard(place) }
+                            }
                         }
                     } else {
                         HStack(alignment: .bottom, spacing: 8) {
@@ -416,37 +428,22 @@ struct Explorer: View {
     }
 
     private func searchPanel(height: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let destinations = recent
+        let resumableDestination = route == nil && query.isEmpty && place == nil
+            ? destinations.first(where: { $0.id == activeDestination }) : nil
+        return VStack(alignment: .leading, spacing: 8) {
             searchControls
             if panelExpanded || place != nil || busy || !message.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    if route == nil && query.isEmpty && place == nil,
-                       let entry = recent.first(where: { $0.id == activeDestination }) {
+                    if query.isEmpty, panelExpanded, verticalSizeClass == .compact {
+                        compactHistory(
+                            resume: resumableDestination,
+                            destinations: destinations,
+                            height: height
+                        )
+                    } else if let entry = resumableDestination {
                         Divider().padding(.bottom, 2)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Retomar viagem").font(.headline)
-                                .accessibilityAddTraits(.isHeader)
-                            HStack(spacing: 12) {
-                                Text(entry.name)
-                                    .font(.subheadline)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                goButton {
-                                    cancelRouteRequest()
-                                    clearPinAddress()
-                                    let destination = entry.item
-                                    selectedHistoryID = entry.id
-                                    place = destination
-                                    focusMap(.place(destination.placemark.coordinate))
-                                    panelExpanded = false
-                                    editing = false
-                                    restore(destination)
-                                    if route == nil && network.online == true { navigate(to: destination) }
-                                }
-                                .fixedSize(horizontal: true, vertical: false)
-                                .accessibilityLabel("Retomar viagem para " + entry.name)
-                            }
-                        }
+                        resumeTripRow(entry)
                     }
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message).font(.footnote) }
@@ -470,43 +467,19 @@ struct Explorer: View {
                                     }.buttonStyle(.plain).accessibilityIdentifier("search-result")
                                 }
                             }
-                        }.frame(maxHeight: max(80, height * 0.36))
+                        }.frame(maxHeight: max(verticalSizeClass == .compact ? 44 : 80, height * 0.36))
                     }
-                    if query.isEmpty && panelExpanded {
+                    if query.isEmpty && panelExpanded && verticalSizeClass != .compact {
                         Text("Histórico").font(.headline)
-                        if recent.isEmpty {
+                        if destinations.isEmpty {
                             Text("Nenhum destino no histórico.").foregroundStyle(.secondary)
                         } else {
                             List {
-                                ForEach(recent) { entry in
-                                    Button {
-                                        panelExpanded = false
-                                        open(entry)
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(entry.name)
-                                            let address = entry.details?.address ?? entry.point.coordinate.displayCoordinates
-                                            let summary = [entry.details?.categoryName, address].compactMap { $0 }
-                                            Text(summary.joined(separator: " · "))
-                                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                        }
-                                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                        .contentShape(Rectangle())
-                                    }.buttonStyle(.plain)
-                                    .accessibilityIdentifier("recent-destination")
-                                    .swipeActions(edge: .trailing) {
-                                        Button(role: .destructive) {
-                                            removeFromHistory(entry)
-                                        } label: {
-                                            Label("Apagar", systemImage: "trash")
-                                        }
-                                    }
-                                    .listRowBackground(Color.clear)
-                                }
+                                ForEach(destinations) { entry in historyRow(entry) }
                             }
                             .listStyle(.plain)
                             .scrollContentBackground(.hidden)
-                            .frame(height: min(CGFloat(recent.count) * 66, max(80, height * 0.36)))
+                            .frame(height: min(CGFloat(destinations.count) * 66, max(80, height * 0.36)))
                         }
                     }
                 }.padding(.horizontal, 14).padding(.bottom, 10)
@@ -517,6 +490,82 @@ struct Explorer: View {
         .onChange(of: editing) { focused in
             if focused && place == nil && route == nil { panelExpanded = true }
         }
+    }
+
+    private func resumeTripRow(_ entry: Destination) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Retomar viagem").font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 12) {
+                Text(entry.name)
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                goButton {
+                    cancelRouteRequest()
+                    clearPinAddress()
+                    let destination = entry.item
+                    selectedHistoryID = entry.id
+                    place = destination
+                    focusMap(.place(destination.placemark.coordinate))
+                    panelExpanded = false
+                    editing = false
+                    restore(destination)
+                    if route == nil && network.online == true { navigate(to: destination) }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Retomar viagem para " + entry.name)
+            }
+        }
+    }
+
+    private func compactHistory(resume: Destination?, destinations: [Destination], height: CGFloat) -> some View {
+        List {
+            if let resume {
+                VStack(alignment: .leading, spacing: 8) {
+                    Divider()
+                    resumeTripRow(resume)
+                }
+                .listRowBackground(Color.clear)
+            }
+            Text("Histórico").font(.headline).listRowBackground(Color.clear)
+            if destinations.isEmpty {
+                Text("Nenhum destino no histórico.")
+                    .foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(destinations) { entry in historyRow(entry) }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .frame(height: max(44, min(height * 0.64, height - mapControlSize - 26)))
+    }
+
+    private func historyRow(_ entry: Destination) -> some View {
+        Button {
+            panelExpanded = false
+            open(entry)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.name)
+                let address = entry.details?.address ?? entry.point.coordinate.displayCoordinates
+                let summary = [entry.details?.categoryName, address].compactMap { $0 }
+                Text(summary.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        .accessibilityIdentifier("recent-destination")
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                removeFromHistory(entry)
+            } label: {
+                Label("Apagar", systemImage: "trash")
+            }
+        }
+        .listRowBackground(Color.clear)
     }
 
     private var searchControls: some View {
