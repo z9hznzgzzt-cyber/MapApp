@@ -2317,6 +2317,12 @@ private struct NavigationSettings: View {
                         }
                     }.disabled(!enabled)
                 }
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Text("Versão \(version)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
+                }
             }
             .navigationTitle("Configurações")
             .toolbar {
