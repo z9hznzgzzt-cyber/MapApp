@@ -1,31 +1,291 @@
 workflows:
   teste-camera:
-    name: Overlane para iPhone
+    name: Overlane no simulador
     instance_type: mac_mini_m2
     max_build_duration: 20
     environment:
       xcode: latest
-      ios_signing:
-        distribution_type: development
-        bundle_identifier: app.topaz5224.elephant1433
     scripts:
-      - name: Gerar projeto e aplicar assinatura
+      - name: Compilar referência 1.0.10 para iPhone simulado
         script: |
           set -eu
+          cat > /tmp/app-hook.swift <<'BASELINE_0'
+              @MainActor
+              private func runCameraBaseline() async {
+                  guard CameraBaseline.enabled else { return }
+                  let trip = TripRoute(baselinePoints: CameraBaseline.points)
+                  place = trip.destination.item
+                  route = trip
+                  var guide = Guidance(route: trip)
+                  guide.update(fix)
+                  guidance = guide
+                  showsPerspective = true
+          
+                  var previous = ""
+                  let control = CameraBaseline.directory.appendingPathComponent("camera-control.txt")
+                  while !Task.isCancelled {
+                      if let action = try? String(contentsOf: control, encoding: .utf8), action != previous {
+                          previous = action
+                          if action.hasPrefix("2D") { showsPerspective = false }
+                          if action.hasPrefix("3D") { showsPerspective = true }
+                          if action.hasSuffix("landscape"),
+                             let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+                              scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                          }
+                      }
+                      do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+                  }
+              }
+          
+          
+          BASELINE_0
+          cat > /tmp/trip-hook.swift <<'BASELINE_1'
+              init(baselinePoints: [CLLocationCoordinate2D]) {
+                  let points = baselinePoints.map(TripPoint.init)
+                  geometry = points
+                  let item = MKMapItem(placemark: MKPlacemark(coordinate: baselinePoints[baselinePoints.count - 1]))
+                  destination = Destination(item, name: "Destino do teste de câmera")
+                  created = Date()
+                  expectedTravelTime = 240
+                  let instructions = [
+                      "Vire à direita na Rua A",
+                      "Vire à esquerda na Avenida de Teste com Nome Comprido para Medir o Enquadramento",
+                      "Chegue ao destino"
+                  ]
+                  steps = instructions.enumerated().map { index, instruction in
+                      Step(instructions: instruction, points: [points[index], points[index + 1]])
+                  }
+              }
+          
+          BASELINE_1
+          cat > /tmp/probe-hook.swift <<'BASELINE_2'
+                  private var baselineTimer: Timer?
+                  private var baselineDesired = Double.nan
+          
+                  func measureBaseline(on map: MKMapView) {
+                      guard CameraBaseline.enabled, baselineTimer == nil else { return }
+                      CameraBaseline.prepare()
+                      let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self, weak map] _ in
+                          guard let self, let map, let gps = map.userLocation.location, !map.bounds.isEmpty else { return }
+                          let camera = map.camera
+                          let desiredPoint = self.userScreenPoint(in: map)
+                          let visible = !self.navigationMarker.isHidden
+                          let marker = self.navigationMarker.center
+                          let front = map.convert(CGPoint(x: desiredPoint.x, y: map.bounds.height * 0.22), toCoordinateFrom: map)
+                          let forward = CLLocationCoordinate2DIsValid(front) ?
+                              CLLocation(latitude: front.latitude, longitude: front.longitude).distance(from: gps) : Double.nan
+                          let guide = self.guidance
+                          let values: [Double] = [
+                              Date().timeIntervalSince1970, gps.timestamp.timeIntervalSince1970,
+                              gps.speed * 3.6, self.filteredSpeed ?? .nan, guide?.cameraProgress?.distance ?? .nan,
+                              guide?.metersToInstruction ?? .nan, guide?.maneuverFraming ?? .nan,
+                              self.baselineDesired, self.navigationPose?.distance ?? .nan,
+                              camera.centerCoordinateDistance, Double(camera.pitch), map.bounds.width, map.bounds.height,
+                              self.navigationControlsInset, desiredPoint.y, visible ? marker.x : .nan,
+                              visible ? marker.y : .nan, forward
+                          ]
+                          CameraBaseline.record(values)
+                      }
+                      RunLoop.main.add(timer, forMode: .common)
+                      baselineTimer = timer
+                  }
+          
+          
+          BASELINE_2
+          cat > /tmp/camera-baseline.swift <<'BASELINE_3'
+          private enum CameraBaseline {
+              static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("-camera-baseline") }
+              static let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+              static let file = directory.appendingPathComponent("camera-baseline.csv")
+              static let points: [CLLocationCoordinate2D] = [
+                  .init(latitude: 37.752184, longitude: -122.419499),
+                  .init(latitude: 37.752184, longitude: -122.404699),
+                  .init(latitude: 37.751644, longitude: -122.404699),
+                  .init(latitude: 37.751644, longitude: -122.400699)
+              ]
+              static func prepare() {
+                  guard !FileManager.default.fileExists(atPath: file.path) else { return }
+                  let header = "epoch,fixEpoch,rawKmh,filteredKmh,progress,maneuverDistance,maneuverZoom,desiredDistance,poseDistance,cameraDistance,pitch,width,height,bottomInset,targetY,dotX,dotY,viewAheadMeters"
+                  try? Data((header + "\n").utf8).write(to: file)
+              }
+              static func record(_ values: [Double]) {
+                  guard let out = try? FileHandle(forWritingTo: file) else { return }
+                  defer { try? out.close() }
+                  _ = try? out.seekToEnd()
+                  try? out.write(contentsOf: Data((values.map { String($0) }.joined(separator: ",") + "\n").utf8))
+              }
+          }
+          
+          BASELINE_3
+          cat > /tmp/prepare-baseline.py <<'BASELINE_4'
+          from pathlib import Path
+          p = Path("Sources/Vou.swift")
+          s = p.read_text()
+          def place(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new)
+          place('.sheet(isPresented: $showsSettings) { NavigationSettings() }',
+                '.sheet(isPresented: $showsSettings) { NavigationSettings() }\n                .task { await runCameraBaseline() }')
+          place('    private func cancelRouteRequest() {', Path('/tmp/app-hook.swift').read_text() + '    private func cancelRouteRequest() {')
+          place('    private static func points(_ line: MKPolyline) -> [TripPoint] {',
+                Path('/tmp/trip-hook.swift').read_text() + '\n    private static func points(_ line: MKPolyline) -> [TripPoint] {')
+          place('        func disconnect() {', Path('/tmp/probe-hook.swift').read_text() +
+                '        func disconnect() {\n            baselineTimer?.invalidate()\n            baselineTimer = nil')
+          place('            let distanceChange = desiredDistance - currentDistance',
+                '            baselineDesired = desiredDistance\n            let distanceChange = desiredDistance - currentDistance')
+          place('            state.route = route\n            state.updateNavigationMarker',
+                '            state.route = route\n            if route != nil { state.measureBaseline(on: map) }\n            state.updateNavigationMarker')
+          p.write_text(s + '\n' + Path('/tmp/camera-baseline.swift').read_text())
+          BASELINE_4
+          cat > /tmp/run-camera-baseline.py <<'BASELINE_5'
+          from pathlib import Path
+          import csv, math, os, shutil, statistics, subprocess, time
+          
+          device = os.environ["DEVICE"]
+          sim = ["xcrun", "simctl"]
+          loc = sim + ["location", device]
+          cache = Path(os.environ["CONTAINER"]) / "Library" / "Caches"
+          file = cache / "camera-baseline.csv"
+          control = cache / "camera-control.txt"
+          out = Path("baseline-results")
+          out.mkdir(exist_ok=True)
+          phases = []
+          
+          def run(*args):
+              subprocess.run(args, check=True, timeout=25)
+          
+          for _ in range(45):
+              if file.exists():
+                  break
+              time.sleep(1)
+          else:
+              raise SystemExit("App did not start the camera log")
+          
+          a = (37.752184, -122.419499)
+          b = (37.752184, -122.404699)
+          c = (37.751644, -122.404699)
+          d = (37.751644, -122.400699)
+          scale = 111195 * math.cos(math.radians(a[0]))
+          length = (b[1] - a[1]) * scale
+          def east(m):
+              return (a[0], a[1] + m / scale)
+          def coord(p):
+              return f"{p[0]},{p[1]}"
+          def snap(name):
+              run(*sim, "io", device, "screenshot", str(out / f"{name}.png"))
+          def record(name, start):
+              phases.append((name, start, time.time()))
+          def set_location(point):
+              run(*loc, "set", coord(point))
+          def drive(name, start, end, speed):
+              meters = math.hypot((end[0]-start[0])*111195,(end[1]-start[1])*scale)
+              before = time.time()
+              with subprocess.Popen([*loc,"start",f"--speed={speed}", "--interval=0.5",coord(start),coord(end)]) as route:
+                  try:
+                      time.sleep(meters/speed + 0.65)
+                      if route.poll() not in (0,None):
+                          raise subprocess.CalledProcessError(route.returncode, route.args)
+                  finally:
+                      if route.poll() is None:
+                          route.terminate()
+                          route.wait(timeout=10)
+              record(name, before)
+          def stay(name, point, scenario=None):
+              set_location(point)
+              start = time.time()
+              if scenario is None:
+                  time.sleep(4)
+              else:
+                  time.sleep(5)
+                  for dx in (1.7, -0.9, 2.0, -1.2, 0):
+                      set_location((point[0],point[1]+dx/scale))
+                      time.sleep(0.7)
+                  time.sleep(3)
+              record(name,start)
+          
+          try:
+              stay("3D-parado",a)
+              snap("3D-parado")
+              control.write_text("2D-portrait")
+              stay("2D-parado",a)
+              snap("2D-parado")
+              control.write_text("3D-portrait")
+              time.sleep(2)
+              drive("reta-40",a,east(170),40/3.6)
+              snap("reta-40")
+              drive("reta-60",east(170),east(380),60/3.6)
+              snap("reta-60")
+              drive("reta-80",east(380),east(690),80/3.6)
+              snap("reta-80")
+              stay("semaforo-longe",east(690),True)
+              drive("reta-sem-conversao",east(690),east(length-160),40/3.6)
+              drive("aproximacao-40",east(length-160),east(length-85),40/3.6)
+              snap("aproximacao-40")
+              stay("semaforo-na-aproximacao",east(length-85),True)
+              drive("primeira-conversao",east(length-85),b,30/3.6)
+              snap("primeira-conversao")
+              drive("curvas-proximas",b,c,25/3.6)
+              snap("curvas-proximas")
+              control.write_text("3D-landscape")
+              stay("3D-horizontal",c)
+              snap("3D-horizontal")
+              control.write_text("2D-landscape")
+              stay("2D-horizontal",c)
+              snap("2D-horizontal")
+              drive("2D-horizontal-seguindo",c,(c[0],c[1]+130/scale),40/3.6)
+          finally:
+              shutil.copy2(file,out/file.name)
+              with (out/"fases.csv").open("w") as stream:
+                  writer=csv.writer(stream)
+                  writer.writerow(("fase","inicio","fim"))
+                  writer.writerows(phases)
+              subprocess.run([*loc,"clear"],check=False,timeout=25)
+          
+          def median(rows, key):
+              values=[v for row in rows if math.isfinite(v:=float(row[key]))]
+              return round(statistics.median(values),1) if values else None
+          
+          with (out/file.name).open() as stream:
+              rows = list(csv.DictReader(stream))
+          assert len(rows) > 50, len(rows)
+          summary=[]
+          for name, start, end in phases:
+              all_rows=[r for r in rows if start <= float(r["epoch"]) <= end]
+              stable=[r for r in all_rows if start+min(5,(end-start)*0.5)<=float(r["epoch"])]
+              assert stable, name
+              zoom = [float(r["cameraDistance"]) for r in stable]
+              dots = [100*float(r["dotY"])/float(r["height"]) for r in stable if math.isfinite(float(r["dotY"]))]
+              summary.append(dict(phase=name,samples=len(stable),rawKmh=median(stable,"rawKmh"),
+                  filteredKmh=median(stable,"filteredKmh"),desiredMeters=median(stable,"desiredDistance"),
+                  appliedMeters=median(stable,"cameraDistance"),zoomMin=round(min(zoom),1),zoomMax=round(max(zoom),1),
+                  dotYMin=round(min(dots),1) if dots else None,dotYMax=round(max(dots),1) if dots else None,
+                  dotVisible=len(dots),pitch=median(stable,"pitch"),width=median(stable,"width"),height=median(stable,"height"),
+                  ahead=median(stable,"viewAheadMeters"),maneuverZoom=median(stable,"maneuverZoom")))
+          with (out/"resumo.csv").open("w") as stream:
+              w=csv.DictWriter(stream,fieldnames=list(summary[0]))
+              w.writeheader()
+              w.writerows(summary)
+          print((out/"resumo.csv").read_text())
+          
+          BASELINE_5
+          python3 /tmp/prepare-baseline.py
           command -v xcodegen >/dev/null || brew install xcodegen
-          sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER: com\.pedro\.MapApp/PRODUCT_BUNDLE_IDENTIFIER: app.topaz5224.elephant1433/' project.yml
           xcodegen generate
-          xcode-project use-profiles
-      - name: Compilar e exportar IPA
+          id=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; print(next(d["udid"] for ds in reversed(list(json.load(sys.stdin)["devices"].values())) for d in ds if "iPhone" in d["name"]))')
+          echo "DEVICE=$id" >> "$CM_ENV"
+          xcrun simctl boot "$id" > boot.log 2>&1 &
+          xcodebuild build -scheme MapApp -destination "generic/platform=iOS Simulator" -derivedDataPath build -quiet ARCHS=arm64 ONLY_ACTIVE_ARCH=YES
+          xcrun simctl bootstatus "$id" -b
+      - name: Medir enquadramento, velocidade e semáforos
         script: |
           set -eu
-          xcode-project build-ipa --project MapApp.xcodeproj --scheme MapApp
-          shopt -s nullglob
-          ipas=(build/ios/ipa/*.ipa)
-          test "${#ipas[@]}" -eq 1
-          unzip -tq "${ipas[0]}"
-          unzip -Z1 "${ipas[0]}" | grep -E '^Payload/[^/]+[.]app/_CodeSignature/CodeResources$'
-          mkdir -p dist
-          cp "${ipas[0]}" dist/Overlane.ipa
+          xcrun simctl install "$DEVICE" build/Build/Products/Debug-iphonesimulator/MapApp.app
+          xcrun simctl privacy "$DEVICE" grant location com.pedro.MapApp
+          export CONTAINER=$(xcrun simctl get_app_container "$DEVICE" com.pedro.MapApp data)
+          xcrun simctl location "$DEVICE" set 37.752184,-122.419499
+          xcrun simctl launch "$DEVICE" com.pedro.MapApp -camera-baseline
+          python3 /tmp/run-camera-baseline.py
     artifacts:
-      - dist/Overlane.ipa
+      - baseline-results/*.png
+      - baseline-results/*.csv
