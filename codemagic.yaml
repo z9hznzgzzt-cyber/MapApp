@@ -173,9 +173,19 @@ workflows:
           def coord(p):
               return f"{p[0]},{p[1]}"
           def snap(name):
-              run(*sim, "io", device, "screenshot", str(out / f"{name}.png"))
+              target = out.resolve() / f"{name}.png"
+              for attempt in range(2):
+                  try:
+                      run(*sim, "io", device, "screenshot", "--type=png", str(target))
+                      return
+                  except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                      print(f"Screenshot {name}, attempt {attempt + 1}: {error}", flush=True)
+                      if attempt == 0:
+                          time.sleep(1)
+              print(f"Screenshot unavailable: {name}; measurements continue.", flush=True)
           def record(name, start):
               phases.append((name, start, time.time()))
+              print(f"Measurement recorded: {name}", flush=True)
           def set_location(point):
               run(*loc, "set", coord(point))
           def drive(name, start, end, speed):
