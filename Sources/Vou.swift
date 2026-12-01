@@ -1160,6 +1160,7 @@ private struct Satellite: UIViewRepresentable {
         private var transition: (from: NavigationPose, to: NavigationPose, start: CFTimeInterval, duration: TimeInterval)?
         private weak var navigationMap: MKMapView?
         private var navigationLink: CADisplayLink?
+        private static let maximumFramingOffsetFraction = 0.60
         private var navigationFramingOffset: Double?
         private var navigationFramingDistance: CLLocationDistance?
         private var navigationViewport: CGRect = .null
@@ -1232,12 +1233,21 @@ private struct Satellite: UIViewRepresentable {
             camera.pitch = pitch
             camera.centerCoordinateDistance = pose.distance
             camera.heading = pose.heading
+            let shouldCalibrate = needsNavigationFraming(in: map)
             frameLocation(camera, on: map)
             applyingNavigationPose = true
             defer { applyingNavigationPose = false }
             if needsCameraUpdate {
                 map.setCamera(camera, animated: false)
             } else {
+                map.setCenter(camera.centerCoordinate, animated: false)
+            }
+            if shouldCalibrate,
+               let offset = projectedFramingOffset(on: map, maximum: pose.distance * Self.maximumFramingOffsetFraction),
+               abs(offset - (navigationFramingOffset ?? 0)) > 0.5 {
+                // Calibrate against the projection of the applied camera before placing the marker.
+                navigationFramingOffset = offset
+                setFramedCenter(of: camera, at: pose.point.coordinate, offset: offset)
                 map.setCenter(camera.centerCoordinate, animated: false)
             }
             navigationPose = pose
@@ -1269,7 +1279,7 @@ private struct Satellite: UIViewRepresentable {
             if abs(error) > 18 {
                 let distance = camera.centerCoordinateDistance
                 let correction = max(-1.5, min(1.5, Double(error / viewport.height) * distance * 0.18))
-                navigationFramingOffset = max(0, min(distance * 0.28, offset + correction))
+                navigationFramingOffset = max(0, min(distance * Self.maximumFramingOffsetFraction, offset + correction))
             }
         }
 
@@ -1302,9 +1312,15 @@ private struct Satellite: UIViewRepresentable {
             }
         }
 
+        func refreshNavigationFramingIfNeeded(on map: MKMapView) {
+            guard route != nil, following, !touchingMap, !applyingNavigationPose,
+                  !map.bounds.isEmpty, needsNavigationFraming(in: map) else { return }
+            if let navigationPose { showNavigationPose(navigationPose, on: map) }
+        }
+
         func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
-            guard route != nil, following, !touchingMap, !mapView.bounds.isEmpty,
-                  navigationViewport != mapView.bounds || navigationFramingOffset == nil else { return }
+            guard route != nil, following, !touchingMap, !applyingNavigationPose,
+                  !mapView.bounds.isEmpty, needsNavigationFraming(in: mapView) else { return }
             if let navigationPose {
                 showNavigationPose(navigationPose, on: mapView)
             } else {
@@ -1320,39 +1336,57 @@ private struct Satellite: UIViewRepresentable {
             return CGPoint(x: map.bounds.midX, y: y)
         }
 
+        private func needsNavigationFraming(in map: MKMapView) -> Bool {
+            navigationFramingOffset == nil || navigationViewport != map.bounds ||
+            abs(navigationBottomInset - navigationControlsInset) > 1
+        }
+
+        private func projectedFramingOffset(on map: MKMapView, maximum: CLLocationDistance) -> CLLocationDistance? {
+            let center = map.camera.centerCoordinate
+            let centerOnScreen = map.convert(center, toPointTo: map)
+            let targetOnScreen = userScreenPoint(in: map)
+            guard map.bounds.contains(centerOnScreen), map.bounds.contains(targetOnScreen) else { return nil }
+            guard targetOnScreen.y > centerOnScreen.y else { return 0 }
+            let target = map.convert(targetOnScreen, toCoordinateFrom: map)
+            guard CLLocationCoordinate2DIsValid(target) else { return nil }
+            let projected = MKMapPoint(center).distance(to: MKMapPoint(target))
+            return projected <= maximum ? projected : nil
+        }
+
         private func frameLocation(_ camera: MKMapCamera, on map: MKMapView) {
             guard !map.bounds.isEmpty else { return }
 
             let distance = camera.centerCoordinateDistance
-            if navigationViewport != map.bounds || abs(navigationBottomInset - navigationControlsInset) > 1 {
-                navigationViewport = map.bounds
-                navigationBottomInset = navigationControlsInset
-                navigationFramingOffset = nil
-            }
-            if let offset = navigationFramingOffset, let previousDistance = navigationFramingDistance, previousDistance > 0 {
-                navigationFramingOffset = offset * distance / previousDistance
-            }
-            var offset = route == nil ? distance * 0.34 : navigationFramingOffset ?? distance * 0.15
-            if route == nil || navigationFramingOffset == nil {
+            var offset: CLLocationDistance
+            if route == nil {
                 let currentCamera = map.camera
-                let screenCenter = map.convert(currentCamera.centerCoordinate, toPointTo: map)
-                let lowerPoint = userScreenPoint(in: map)
-                if map.bounds.contains(screenCenter), map.bounds.contains(lowerPoint), lowerPoint.y > screenCenter.y,
-                   abs(currentCamera.centerCoordinateDistance - distance) < distance * 0.15,
-                   abs(currentCamera.pitch - camera.pitch) < 6 {
-                    let targetBelowCenter = map.convert(lowerPoint, toCoordinateFrom: map)
-                    if CLLocationCoordinate2DIsValid(targetBelowCenter) {
-                        let projected = MKMapPoint(currentCamera.centerCoordinate).distance(to: MKMapPoint(targetBelowCenter))
-                        let maxOffset = distance * (route == nil ? 0.7 : 0.28)
-                        if (distance * 0.04...maxOffset).contains(projected) { offset = projected }
-                    }
+                offset = distance * 0.34
+                if abs(currentCamera.centerCoordinateDistance - distance) < distance * 0.15,
+                   abs(currentCamera.pitch - camera.pitch) < 6,
+                   let projected = projectedFramingOffset(on: map, maximum: distance * 0.7),
+                   projected >= distance * 0.04 {
+                    offset = projected
                 }
-            }
-            if route != nil {
+            } else {
+                if needsNavigationFraming(in: map) {
+                    navigationViewport = map.bounds
+                    navigationBottomInset = navigationControlsInset
+                    navigationFramingOffset = nil
+                }
+                if let previousOffset = navigationFramingOffset,
+                   let previousDistance = navigationFramingDistance, previousDistance > 0 {
+                    offset = previousOffset * distance / previousDistance
+                } else {
+                    offset = distance * (camera.pitch > 0 ? 0.35 : 0.15)
+                }
                 navigationFramingOffset = offset
                 navigationFramingDistance = distance
             }
-            let target = camera.centerCoordinate
+            setFramedCenter(of: camera, at: camera.centerCoordinate, offset: offset)
+        }
+
+        private func setFramedCenter(of camera: MKMapCamera, at target: CLLocationCoordinate2D,
+                                     offset: CLLocationDistance) {
             let point = MKMapPoint(target)
             let bearing = camera.heading * .pi / 180
             let scale = MKMapPointsPerMeterAtLatitude(target.latitude)
@@ -1798,6 +1832,7 @@ private struct Satellite: UIViewRepresentable {
                 state.followLocation(on: map, to: requestedCamera())
             }
         }
+        if marginsChanged { state.refreshNavigationFramingIfNeeded(on: map) }
         state.updateVisibility(map)
     }
 }
