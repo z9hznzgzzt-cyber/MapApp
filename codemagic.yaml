@@ -6,7 +6,7 @@ workflows:
     environment:
       xcode: latest
     scripts:
-      - name: Compilar referência 1.0.10 para iPhone simulado
+      - name: Compilar ajuste de enquadramento para iPhone simulado
         script: |
           set -eu
           cat > /tmp/app-hook.swift <<'BASELINE_0'
@@ -28,6 +28,7 @@ workflows:
                           previous = action
                           if action.hasPrefix("2D") { showsPerspective = false }
                           if action.hasPrefix("3D") { showsPerspective = true }
+                          baselineExtraInset = action.hasSuffix("inset") ? 40 : 0
                           if action.hasSuffix("landscape"),
                              let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
                               scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
@@ -62,6 +63,7 @@ workflows:
                   private var baselineTimer: Timer?
                   private var baselineDesired = Double.nan
                   private var baselineRecoveries = 0
+                  private var baselineFramingCalibrations = 0
           
                   func measureBaseline(on map: MKMapView) {
                       guard CameraBaseline.enabled, baselineTimer == nil else { return }
@@ -84,7 +86,8 @@ workflows:
                               camera.centerCoordinateDistance, Double(camera.pitch), map.bounds.width, map.bounds.height,
                               self.navigationControlsInset, desiredPoint.y, visible ? marker.x : .nan,
                               visible ? marker.y : .nan, forward, gps.horizontalAccuracy, camera.heading,
-                              self.navigationFramingOffset ?? .nan, Double(self.baselineRecoveries)
+                              self.navigationFramingOffset ?? .nan, Double(self.baselineRecoveries),
+                              Double(self.baselineFramingCalibrations)
                           ]
                           CameraBaseline.record(values)
                       }
@@ -108,7 +111,7 @@ workflows:
               ]
               static func prepare() {
                   guard !FileManager.default.fileExists(atPath: file.path) else { return }
-                  let header = "epoch,fixEpoch,rawKmh,filteredKmh,progress,maneuverDistance,maneuverZoom,desiredDistance,poseDistance,cameraDistance,pitch,width,height,bottomInset,targetY,dotX,dotY,viewAheadMeters,gpsAccuracy,heading,framingOffset,recoveries"
+                  let header = "epoch,fixEpoch,rawKmh,filteredKmh,progress,maneuverDistance,maneuverZoom,desiredDistance,poseDistance,cameraDistance,pitch,width,height,bottomInset,targetY,dotX,dotY,viewAheadMeters,gpsAccuracy,heading,framingOffset,recoveries,calibrations"
                   try? Data((header + "\n").utf8).write(to: file)
               }
               static func record(_ values: [Double]) {
@@ -176,6 +179,12 @@ workflows:
                 '            guard let position = CameraBaseline.replayFix ?? map.userLocation.location,')
           place('                navigationFramingOffset = offset * 0.6',
                 '                baselineRecoveries += 1\n                navigationFramingOffset = offset * 0.6')
+          place('    @State private var bottomPanelHeight: CGFloat = 60',
+                '    @State private var bottomPanelHeight: CGFloat = 60\n    @State private var baselineExtraInset: CGFloat = 0')
+          place('attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,',
+                'attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10 + baselineExtraInset,')
+          place('            if shouldCalibrate,',
+                '            if shouldCalibrate { baselineFramingCalibrations += 1 }\n            if shouldCalibrate,')
           p.write_text(s + '\n' + Path('/tmp/camera-baseline.swift').read_text())
           BASELINE_4
           cat > /tmp/run-camera-baseline.py <<'BASELINE_5'
@@ -259,6 +268,16 @@ workflows:
               steady("aproximacao-fixa-40",40,max(1,(corner-85-progress)/(40/3.6)))
               stop("semaforo-a-85-m")
               steady("saida-e-duas-conversoes",35,(second_corner+85-progress)/(35/3.6))
+              control = cache / "camera-control.txt"
+              control.write_text("3D-inset")
+              steady("3D-recalibrar-inset",0,6)
+              control.write_text("3D-retrato")
+              steady("3D-restaurar-inset",0,6)
+              control.write_text("2D-retrato")
+              steady("2D-parado-retrato",0,6)
+              control.write_text("3D-landscape")
+              steady("3D-parado-paisagem",0,8)
+              steady("3D-movimento-paisagem",35,6)
           finally:
               shutil.copy2(telemetry,out/telemetry.name)
               with (out/"fases.csv").open("w",newline="") as stream:
@@ -288,7 +307,185 @@ workflows:
                                    *stats([y for _,y in centers]),*stats([float(r["cameraDistance"]) for r in selected]),
                                    round(max([0,*jumps]),2),int(recoveries)))
           print((out/"resumo.csv").read_text(),flush=True)
+          failures=[]
+          for name,begin,end in phases:
+              selected=[r for r in rows if begin<=float(r["epoch"])<=end]
+              if name in ("3D-recalibrar-inset","3D-restaurar-inset","2D-parado-retrato","3D-parado-paisagem"):
+                  selected=[r for r in selected if float(r["epoch"])>=begin+3]
+              if not selected:
+                  failures.append(f"{name}: no settled samples")
+                  continue
+              if name.endswith("-paisagem") and not all(float(r["width"])>float(r["height"]) for r in selected):
+                  failures.append(f"{name}: simulator did not confirm landscape")
+              if any(abs(float(r["pitch"])-(0 if name.startswith("2D") else 55))>.5 for r in selected):
+                  failures.append(f"{name}: unexpected camera pitch")
+              for r in selected:
+                  width,height=float(r["width"]),float(r["height"])
+                  x,y=float(r["dotX"]),float(r["dotY"])
+                  target=float(r["targetY"])
+                  if not (math.isfinite(x) and math.isfinite(y)
+                          and abs(x-width/2)<=width*.03 and abs(y-target)<=height*.035
+                          and y<=height-float(r["bottomInset"])):
+                      failures.append(f"{name}: dot outside expected target band")
+                      break
+          if failures:
+              raise SystemExit("\n".join(failures))
           BASELINE_5
+          cat > /tmp/ajuste-camera.patch <<'FRAMING_FIX_PATCH'
+          diff --git a/Sources/Vou.swift b/Sources/Vou.swift
+          --- a/Sources/Vou.swift
+          +++ b/Sources/Vou.swift
+          @@ -1160,6 +1160,7 @@
+                   private var transition: (from: NavigationPose, to: NavigationPose, start: CFTimeInterval, duration: TimeInterval)?
+                   private weak var navigationMap: MKMapView?
+                   private var navigationLink: CADisplayLink?
+          +        private static let maximumFramingOffsetFraction = 0.60
+                   private var navigationFramingOffset: Double?
+                   private var navigationFramingDistance: CLLocationDistance?
+                   private var navigationViewport: CGRect = .null
+          @@ -1232,6 +1233,7 @@
+                       camera.pitch = pitch
+                       camera.centerCoordinateDistance = pose.distance
+                       camera.heading = pose.heading
+          +            let shouldCalibrate = needsNavigationFraming(in: map)
+                       frameLocation(camera, on: map)
+                       applyingNavigationPose = true
+                       defer { applyingNavigationPose = false }
+          @@ -1240,6 +1242,14 @@
+                       } else {
+                           map.setCenter(camera.centerCoordinate, animated: false)
+                       }
+          +            if shouldCalibrate,
+          +               let offset = projectedFramingOffset(on: map, maximum: pose.distance * Self.maximumFramingOffsetFraction),
+          +               abs(offset - (navigationFramingOffset ?? 0)) > 0.5 {
+          +                // Calibrate against the projection of the applied camera before placing the marker.
+          +                navigationFramingOffset = offset
+          +                setFramedCenter(of: camera, at: pose.point.coordinate, offset: offset)
+          +                map.setCenter(camera.centerCoordinate, animated: false)
+          +            }
+                       navigationPose = pose
+                       if needsCameraUpdate { reportHeading(camera.heading, throttled: true) }
+           
+          @@ -1269,7 +1279,7 @@
+                       if abs(error) > 18 {
+                           let distance = camera.centerCoordinateDistance
+                           let correction = max(-1.5, min(1.5, Double(error / viewport.height) * distance * 0.18))
+          -                navigationFramingOffset = max(0, min(distance * 0.28, offset + correction))
+          +                navigationFramingOffset = max(0, min(distance * Self.maximumFramingOffsetFraction, offset + correction))
+                       }
+                   }
+           
+          @@ -1302,9 +1312,15 @@
+                       }
+                   }
+           
+          +        func refreshNavigationFramingIfNeeded(on map: MKMapView) {
+          +            guard route != nil, following, !touchingMap, !applyingNavigationPose,
+          +                  !map.bounds.isEmpty, needsNavigationFraming(in: map) else { return }
+          +            if let navigationPose { showNavigationPose(navigationPose, on: map) }
+          +        }
+          +
+                   func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
+          -            guard route != nil, following, !touchingMap, !mapView.bounds.isEmpty,
+          -                  navigationViewport != mapView.bounds || navigationFramingOffset == nil else { return }
+          +            guard route != nil, following, !touchingMap, !applyingNavigationPose,
+          +                  !mapView.bounds.isEmpty, needsNavigationFraming(in: mapView) else { return }
+                       if let navigationPose {
+                           showNavigationPose(navigationPose, on: mapView)
+                       } else {
+          @@ -1320,39 +1336,57 @@
+                       return CGPoint(x: map.bounds.midX, y: y)
+                   }
+           
+          +        private func needsNavigationFraming(in map: MKMapView) -> Bool {
+          +            navigationFramingOffset == nil || navigationViewport != map.bounds ||
+          +            abs(navigationBottomInset - navigationControlsInset) > 1
+          +        }
+          +
+          +        private func projectedFramingOffset(on map: MKMapView, maximum: CLLocationDistance) -> CLLocationDistance? {
+          +            let center = map.camera.centerCoordinate
+          +            let centerOnScreen = map.convert(center, toPointTo: map)
+          +            let targetOnScreen = userScreenPoint(in: map)
+          +            guard map.bounds.contains(centerOnScreen), map.bounds.contains(targetOnScreen) else { return nil }
+          +            guard targetOnScreen.y > centerOnScreen.y else { return 0 }
+          +            let target = map.convert(targetOnScreen, toCoordinateFrom: map)
+          +            guard CLLocationCoordinate2DIsValid(target) else { return nil }
+          +            let projected = MKMapPoint(center).distance(to: MKMapPoint(target))
+          +            return projected <= maximum ? projected : nil
+          +        }
+          +
+                   private func frameLocation(_ camera: MKMapCamera, on map: MKMapView) {
+                       guard !map.bounds.isEmpty else { return }
+           
+                       let distance = camera.centerCoordinateDistance
+          -            if navigationViewport != map.bounds || abs(navigationBottomInset - navigationControlsInset) > 1 {
+          -                navigationViewport = map.bounds
+          -                navigationBottomInset = navigationControlsInset
+          -                navigationFramingOffset = nil
+          -            }
+          -            if let offset = navigationFramingOffset, let previousDistance = navigationFramingDistance, previousDistance > 0 {
+          -                navigationFramingOffset = offset * distance / previousDistance
+          -            }
+          -            var offset = route == nil ? distance * 0.34 : navigationFramingOffset ?? distance * 0.15
+          -            if route == nil || navigationFramingOffset == nil {
+          +            var offset: CLLocationDistance
+          +            if route == nil {
+                           let currentCamera = map.camera
+          -                let screenCenter = map.convert(currentCamera.centerCoordinate, toPointTo: map)
+          -                let lowerPoint = userScreenPoint(in: map)
+          -                if map.bounds.contains(screenCenter), map.bounds.contains(lowerPoint), lowerPoint.y > screenCenter.y,
+          -                   abs(currentCamera.centerCoordinateDistance - distance) < distance * 0.15,
+          -                   abs(currentCamera.pitch - camera.pitch) < 6 {
+          -                    let targetBelowCenter = map.convert(lowerPoint, toCoordinateFrom: map)
+          -                    if CLLocationCoordinate2DIsValid(targetBelowCenter) {
+          -                        let projected = MKMapPoint(currentCamera.centerCoordinate).distance(to: MKMapPoint(targetBelowCenter))
+          -                        let maxOffset = distance * (route == nil ? 0.7 : 0.28)
+          -                        if (distance * 0.04...maxOffset).contains(projected) { offset = projected }
+          -                    }
+          +                offset = distance * 0.34
+          +                if abs(currentCamera.centerCoordinateDistance - distance) < distance * 0.15,
+          +                   abs(currentCamera.pitch - camera.pitch) < 6,
+          +                   let projected = projectedFramingOffset(on: map, maximum: distance * 0.7),
+          +                   projected >= distance * 0.04 {
+          +                    offset = projected
+                           }
+          -            }
+          -            if route != nil {
+          +            } else {
+          +                if needsNavigationFraming(in: map) {
+          +                    navigationViewport = map.bounds
+          +                    navigationBottomInset = navigationControlsInset
+          +                    navigationFramingOffset = nil
+          +                }
+          +                if let previousOffset = navigationFramingOffset,
+          +                   let previousDistance = navigationFramingDistance, previousDistance > 0 {
+          +                    offset = previousOffset * distance / previousDistance
+          +                } else {
+          +                    offset = distance * (camera.pitch > 0 ? 0.35 : 0.15)
+          +                }
+                           navigationFramingOffset = offset
+                           navigationFramingDistance = distance
+                       }
+          -            let target = camera.centerCoordinate
+          +            setFramedCenter(of: camera, at: camera.centerCoordinate, offset: offset)
+          +        }
+          +
+          +        private func setFramedCenter(of camera: MKMapCamera, at target: CLLocationCoordinate2D,
+          +                                     offset: CLLocationDistance) {
+                       let point = MKMapPoint(target)
+                       let bearing = camera.heading * .pi / 180
+                       let scale = MKMapPointsPerMeterAtLatitude(target.latitude)
+          @@ -1798,6 +1832,7 @@
+                           state.followLocation(on: map, to: requestedCamera())
+                       }
+                   }
+          +        if marginsChanged { state.refreshNavigationFramingIfNeeded(on: map) }
+                   state.updateVisibility(map)
+               }
+           }
+          FRAMING_FIX_PATCH
+          git apply /tmp/ajuste-camera.patch
+          test "$(git hash-object Sources/Vou.swift)" = f62dad8e9cecc2ef3a9791e35c183fac8259bcce
           python3 /tmp/prepare-baseline.py
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
