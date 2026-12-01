@@ -238,6 +238,14 @@ workflows:
               jitter = [(0,0),(.9,.7),(-.5,1.8),(1.2,-.9),(.2,0),(-.8,-1.3),(1.0,1.2),(0,0)]
               phase(name+"-ruido",40,lambda i:send(speed[i%8],jitter[i%8],advance=False))
           
+          ready_deadline = time.monotonic() + 150
+          while True:
+              send(0, advance=False)
+              if telemetry.stat().st_size > 400:
+                  break
+              if time.monotonic() >= ready_deadline:
+                  raise SystemExit("The camera did not emit its first sample")
+              time.sleep(.25)
           try:
               steady("3D-inicio-parado",0,5)
               steady("reta-40",40,8)
