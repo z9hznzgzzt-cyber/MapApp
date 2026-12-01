@@ -228,7 +228,7 @@ struct Explorer: View {
                                         .accessibilityHidden(true)
                                     let distance = guidance.distanceLabel
                                     if !distance.isEmpty {
-                                        Text(distance.hasPrefix("Em ") ? String(distance.dropFirst(3)) : distance)
+                                        Text(distance)
                                             .font(.title3.weight(.semibold))
                                             .multilineTextAlignment(.center)
                                     }
@@ -1092,6 +1092,49 @@ private struct MapFocusRequest {
     let target: Target
 }
 
+private struct NavigationCameraZoom {
+    static let stoppedDistance = 200.0
+    private static let maneuverDistance = 300.0
+    private static let maximumSpeedKmh = 110.0
+
+    private var filteredSpeedKmh: Double?
+    private var stoppedSince: Date?
+
+    mutating func targetDistance(speedMetersPerSecond: Double, timestamp: Date,
+                                 interval: TimeInterval, maneuverFraming: Double) -> Double {
+        if speedMetersPerSecond >= 0 {
+            let speedKmh = min(Self.maximumSpeedKmh, speedMetersPerSecond * 3.6)
+            if speedKmh < 5 {
+                if stoppedSince == nil { stoppedSince = timestamp }
+            } else {
+                stoppedSince = nil
+            }
+
+            let holdingZoom = stoppedSince.map { timestamp.timeIntervalSince($0) < 4 } ?? false
+            if let filteredSpeedKmh {
+                if !holdingZoom {
+                    let weight = 1 - exp(-min(2, interval) / 1.5)
+                    self.filteredSpeedKmh = filteredSpeedKmh + (speedKmh - filteredSpeedKmh) * weight
+                }
+            } else {
+                filteredSpeedKmh = speedKmh
+            }
+        }
+
+        let speedKmh = filteredSpeedKmh ?? 0
+        // The 30 km/h and 60 km/h targets share the same slope from a standstill.
+        let citySpeedKmh = min(60, speedKmh)
+        let highwaySpeedKmh = max(0, speedKmh - 60)
+        let distanceBySpeed = Self.stoppedDistance + citySpeedKmh * (100.0 / 60) + highwaySpeedKmh * 4
+        let distanceByManeuver = Self.stoppedDistance + (Self.maneuverDistance - Self.stoppedDistance) * maneuverFraming
+        return max(distanceBySpeed, distanceByManeuver)
+    }
+
+    static func limitedDistance(from current: Double, toward target: Double, duration: TimeInterval) -> Double {
+        current + max(-20 * duration, min(45 * duration, target - current))
+    }
+}
+
 private struct Satellite: UIViewRepresentable {
     let location: CLLocation
     private var origin: CLLocationCoordinate2D { location.coordinate }
@@ -1102,12 +1145,10 @@ private struct Satellite: UIViewRepresentable {
     let visiblePOICoordinate: CLLocationCoordinate2D?
     let showsPerspective: Bool
 
-    private static let navigationDistance: CLLocationDistance = 200
-    private static let maximumNavigationDistance: CLLocationDistance = 300
     private static let navigationPitch: CGFloat = 55
 
     private func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
-        MKMapCamera(lookingAtCenter: coordinate, fromDistance: Self.navigationDistance,
+        MKMapCamera(lookingAtCenter: coordinate, fromDistance: NavigationCameraZoom.stoppedDistance,
                     pitch: showsPerspective ? Self.navigationPitch : 0, heading: heading)
     }
 
@@ -1152,8 +1193,7 @@ private struct Satellite: UIViewRepresentable {
             let distance: CLLocationDistance
         }
 
-        private var filteredSpeed: Double?
-        private var stoppedSince: Date?
+        private var navigationZoom = NavigationCameraZoom()
         private var lastNavigationFix: CLLocation?
         private var navigationHeading: CLLocationDirection?
         private var navigationPose: NavigationPose?
@@ -1493,10 +1533,19 @@ private struct Satellite: UIViewRepresentable {
 
             let interval = previous.map { position.timestamp.timeIntervalSince($0.timestamp) } ?? 0
             let duration = max(0.15, min(1, interval))
-            let currentDistance = navigationPose?.distance ?? Satellite.navigationDistance
-            let desiredDistance = desiredNavigationDistance(at: position, interval: interval)
-            let distanceChange = desiredDistance - currentDistance
-            let distance = currentDistance + max(-20 * duration, min(45 * duration, distanceChange))
+            let currentDistance = navigationPose?.distance ?? NavigationCameraZoom.stoppedDistance
+            let maneuverFraming: Double
+            if let guidance, let progress = guidance.cameraProgress,
+               abs(progress.timestamp.timeIntervalSince(position.timestamp)) <= 3 {
+                maneuverFraming = guidance.maneuverFraming
+            } else {
+                maneuverFraming = 0
+            }
+            let desiredDistance = navigationZoom.targetDistance(speedMetersPerSecond: position.speed,
+                                                                timestamp: position.timestamp, interval: interval,
+                                                                maneuverFraming: maneuverFraming)
+            let distance = NavigationCameraZoom.limitedDistance(from: currentDistance, toward: desiredDistance,
+                                                                duration: duration)
             let target = NavigationPose(point: point, heading: navigationNorthUp ? 0 : heading,
                                         distance: distance)
             navigationHeading = heading
@@ -1514,34 +1563,6 @@ private struct Satellite: UIViewRepresentable {
             }
 
             animateNavigationCamera(on: map, from: from, to: target, duration: duration)
-        }
-
-        private func desiredNavigationDistance(at position: CLLocation, interval: TimeInterval) -> CLLocationDistance {
-            if position.speed >= 0 {
-                let sample = min(80, position.speed * 3.6)
-                if sample < 5 {
-                    if stoppedSince == nil { stoppedSince = position.timestamp }
-                } else {
-                    stoppedSince = nil
-                }
-                let briefStop = stoppedSince.map { position.timestamp.timeIntervalSince($0) < 4 } ?? false
-                if let filteredSpeed {
-                    if !briefStop {
-                        let weight = 1 - exp(-min(2, interval) / 1.5)
-                        self.filteredSpeed = filteredSpeed + (sample - filteredSpeed) * weight
-                    }
-                } else {
-                    filteredSpeed = sample
-                }
-            }
-
-            let speed = filteredSpeed ?? 0
-            let distance = Satellite.navigationDistance + 30 * max(0, min(1, (speed - 40) / 20))
-                + 70 * max(0, min(1, (speed - 60) / 20))
-            guard let guidance, let progress = guidance.cameraProgress,
-                  abs(progress.timestamp.timeIntervalSince(position.timestamp)) <= 3 else { return distance }
-            return max(distance, Satellite.navigationDistance
-                       + (Satellite.maximumNavigationDistance - Satellite.navigationDistance) * guidance.maneuverFraming)
         }
 
         private func animateNavigationCamera(on map: MKMapView, from: NavigationPose, to target: NavigationPose,
