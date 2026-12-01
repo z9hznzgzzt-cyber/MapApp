@@ -1286,6 +1286,9 @@ private struct Satellite: UIViewRepresentable {
             let point: MKMapPoint
             let heading: CLLocationDirection
             let distance: CLLocationDistance
+            let pitch: CGFloat
+            var roundaboutCenter: MKMapPoint? = nil
+            var roundaboutWeight = 0.0
         }
 
         private var navigationZoom = NavigationCameraZoom()
@@ -1364,15 +1367,24 @@ private struct Satellite: UIViewRepresentable {
         private func showNavigationPose(_ pose: NavigationPose, on map: MKMapView) {
             let camera = map.camera
             let delta = abs((pose.heading - camera.heading + 540).truncatingRemainder(dividingBy: 360) - 180)
-            let pitch = showsPerspective ? Satellite.navigationPitch : 0
+            let pitch = pose.pitch
             let needsCameraUpdate = delta >= 0.75 || abs(camera.pitch - pitch) > 0.5 ||
                 abs(camera.centerCoordinateDistance - pose.distance) >= 0.5
             camera.centerCoordinate = pose.point.coordinate
             camera.pitch = pitch
             camera.centerCoordinateDistance = pose.distance
             camera.heading = pose.heading
-            let shouldCalibrate = needsNavigationFraming(in: map)
+            let isRoundaboutView = pose.roundaboutWeight > 0
+            if !isRoundaboutView && (navigationPose?.roundaboutWeight ?? 0) > 0 {
+                navigationFramingOffset = nil
+            }
+            let shouldCalibrate = !isRoundaboutView && needsNavigationFraming(in: map)
             frameLocation(camera, on: map)
+            if let center = pose.roundaboutCenter, isRoundaboutView {
+                let start = MKMapPoint(camera.centerCoordinate)
+                camera.centerCoordinate = MKMapPoint(x: start.x + (center.x - start.x) * pose.roundaboutWeight,
+                                                      y: start.y + (center.y - start.y) * pose.roundaboutWeight).coordinate
+            }
             applyingNavigationPose = true
             defer { applyingNavigationPose = false }
             if needsCameraUpdate {
@@ -1387,6 +1399,10 @@ private struct Satellite: UIViewRepresentable {
             guard let host = navigationMarker.superview else { return }
             let coordinate = pose.point.coordinate
             let dot = map.convert(coordinate, toPointTo: host)
+            if isRoundaboutView {
+                positionNavigationMarker(at: dot, in: host.bounds)
+                return
+            }
             let viewport = host.bounds.inset(by: UIEdgeInsets(top: 16, left: 12,
                                                              bottom: navigationControlsInset + 12, right: 12))
             guard !viewport.isEmpty else {
@@ -1429,7 +1445,11 @@ private struct Satellite: UIViewRepresentable {
             let angle = (to.heading - from.heading + 540).truncatingRemainder(dividingBy: 360) - 180
             let heading = (from.heading + angle * fraction + 360).truncatingRemainder(dividingBy: 360)
             let distance = from.distance + (to.distance - from.distance) * fraction
-            showNavigationPose(NavigationPose(point: MKMapPoint(x: x, y: y), heading: heading, distance: distance), on: map)
+            let pitch = from.pitch + (to.pitch - from.pitch) * CGFloat(fraction)
+            let weight = from.roundaboutWeight + (to.roundaboutWeight - from.roundaboutWeight) * fraction
+            showNavigationPose(NavigationPose(point: MKMapPoint(x: x, y: y), heading: heading, distance: distance,
+                                              pitch: pitch, roundaboutCenter: to.roundaboutCenter ?? from.roundaboutCenter,
+                                              roundaboutWeight: weight), on: map)
             if fraction >= 1 {
                 reportHeading(map.camera.heading)
                 stopNavigationCamera()
@@ -1438,8 +1458,11 @@ private struct Satellite: UIViewRepresentable {
 
         func updatePerspectiveFraming(on map: MKMapView) {
             navigationFramingOffset = nil
-            if following, route != nil, let navigationPose {
-                showNavigationPose(navigationPose, on: map)
+            if following, route != nil, let pose = navigationPose {
+                stopNavigationCamera()
+                let pitch = showsPerspective ? Satellite.navigationPitch : 0
+                showNavigationPose(NavigationPose(point: pose.point, heading: pose.heading,
+                                                  distance: pose.distance, pitch: pitch), on: map)
             }
         }
 
@@ -1570,12 +1593,16 @@ private struct Satellite: UIViewRepresentable {
             navigationHeading = 0
             maneuverHeadingOffset = 0
             if let navigationPose {
-                self.navigationPose = NavigationPose(point: navigationPose.point, heading: 0, distance: navigationPose.distance)
+                self.navigationPose = NavigationPose(point: navigationPose.point, heading: 0,
+                                                     distance: navigationPose.distance, pitch: navigationPose.pitch,
+                                                     roundaboutCenter: navigationPose.roundaboutCenter,
+                                                     roundaboutWeight: navigationPose.roundaboutWeight)
             }
             map.setCamera(camera, animated: true)
         }
 
         func updateNavigationOrientation(on map: MKMapView) {
+            if (navigationPose?.roundaboutWeight ?? 0) > 0 { return }
             let heading = navigationNorthUp ? 0 : (navigationHeading ?? map.camera.heading) + maneuverHeadingOffset
             guard following, let pose = navigationPose else {
                 let camera = map.camera
@@ -1585,7 +1612,7 @@ private struct Satellite: UIViewRepresentable {
             }
 
             let target = NavigationPose(point: transition?.to.point ?? pose.point, heading: heading,
-                                        distance: transition?.to.distance ?? pose.distance)
+                                        distance: transition?.to.distance ?? pose.distance, pitch: pose.pitch)
             animateNavigationCamera(on: map, from: pose, to: target, duration: 0.35)
         }
 
@@ -1635,16 +1662,29 @@ private struct Satellite: UIViewRepresentable {
             navigationZoom.update(speedMetersPerSecond: position.speed, timestamp: position.timestamp, interval: interval)
             let baseDistance = navigationZoom.speedDistance
             let driveHeading = navigationNorthUp ? 0 : heading
-            let preview = maneuverCameraTarget(on: map, from: point, heading: driveHeading, at: position.timestamp,
-                                               baseDistance: baseDistance)
-            let desiredDistance = preview?.distance ?? baseDistance
             let currentDistance = navigationPose?.distance ?? NavigationCameraZoom.stoppedDistance
-            let distance = navigationPose == nil && preview != nil ? desiredDistance :
-                NavigationCameraZoom.limitedDistance(from: currentDistance, toward: desiredDistance, duration: duration)
-            maneuverHeadingOffset = navigationNorthUp ? 0 : ManeuverCameraFraming.limitedRotation(
-                from: maneuverHeadingOffset, toward: preview?.rotation ?? 0, duration: duration)
-            let cameraHeading = (driveHeading + maneuverHeadingOffset + 360).truncatingRemainder(dividingBy: 360)
-            let target = NavigationPose(point: point, heading: cameraHeading, distance: distance)
+            let target: NavigationPose
+            if showsPerspective, let roundabout = guidance?.cameraRoundabout {
+                maneuverPreview = nil
+                maneuverHeadingOffset = 0
+                let usableHeight = Double(map.bounds.height - navigationBannerInset - navigationControlsInset)
+                let shortSide = max(1, min(Double(map.bounds.width) - 48, usableHeight))
+                let viewportScale = max(1, Double(map.bounds.height) / shortSide)
+                let distance = min(NavigationCameraZoom.maximumDistance, max(300, (roundabout.radius * 3 + 70) * viewportScale))
+                target = NavigationPose(point: point, heading: 0, distance: distance, pitch: 0,
+                                        roundaboutCenter: roundabout.center, roundaboutWeight: 1)
+            } else {
+                let preview = maneuverCameraTarget(on: map, from: point, heading: driveHeading, at: position.timestamp,
+                                                   baseDistance: baseDistance)
+                let desiredDistance = preview?.distance ?? baseDistance
+                let distance = navigationPose == nil && preview != nil ? desiredDistance :
+                    NavigationCameraZoom.limitedDistance(from: currentDistance, toward: desiredDistance, duration: duration)
+                maneuverHeadingOffset = navigationNorthUp ? 0 : ManeuverCameraFraming.limitedRotation(
+                    from: maneuverHeadingOffset, toward: preview?.rotation ?? 0, duration: duration)
+                let cameraHeading = (driveHeading + maneuverHeadingOffset + 360).truncatingRemainder(dividingBy: 360)
+                target = NavigationPose(point: point, heading: cameraHeading, distance: distance,
+                                        pitch: showsPerspective ? Satellite.navigationPitch : 0)
+            }
             navigationHeading = heading
             locationAnchor = CLLocation(latitude: position.coordinate.latitude, longitude: position.coordinate.longitude)
             guard let from = navigationPose, previous != nil else {
@@ -1652,14 +1692,17 @@ private struct Satellite: UIViewRepresentable {
                 return
             }
             let angle = abs((target.heading - from.heading + 540).truncatingRemainder(dividingBy: 360) - 180)
-            guard from.point.distance(to: point) >= 0.35 || angle >= 1 || abs(distance - from.distance) >= 0.5 else { return }
-            if from.point.distance(to: point) > 65 {
+            let weightChange = abs(target.roundaboutWeight - from.roundaboutWeight)
+            guard from.point.distance(to: point) >= 0.35 || angle >= 1 || abs(target.distance - from.distance) >= 0.5 ||
+                  abs(target.pitch - from.pitch) > 0.5 || weightChange > 0.001 else { return }
+            if from.point.distance(to: point) > 65 && weightChange <= 0.001 {
                 stopNavigationCamera()
                 showNavigationPose(target, on: map)
                 return
             }
 
-            animateNavigationCamera(on: map, from: from, to: target, duration: duration)
+            let cameraDuration = weightChange > 0.001 ? max(0.15, 0.6 * weightChange) : duration
+            animateNavigationCamera(on: map, from: from, to: target, duration: cameraDuration)
         }
 
         func resetManeuverCameraPreview() {
@@ -2082,6 +2125,43 @@ private final class MapTouchObserver: UIGestureRecognizer {
     }
 }
 
+private struct RoundaboutGeometry {
+    let center: SIMD2<Double>
+    let radius: Double
+    let exitOffset: Double
+
+    static func fit(samples: [SIMD2<Double>], spacing: Double) -> RoundaboutGeometry? {
+        guard samples.count >= 5 else { return nil }
+        for i in 0...min(3, samples.count - 5) {
+            let origin = samples[i]
+            let a = samples[i + 2] - origin
+            let b = samples[i + 4] - origin
+            let determinant = 2 * (a.x * b.y - a.y * b.x)
+            guard abs(determinant) > 4 else { continue }
+            let aa = a.x * a.x + a.y * a.y
+            let bb = b.x * b.x + b.y * b.y
+            let offset = SIMD2((aa * b.y - bb * a.y) / determinant,
+                               (bb * a.x - aa * b.x) / determinant)
+            let radius = hypot(offset.x, offset.y)
+            guard (8...95).contains(radius) else { continue }
+            let center = origin + offset
+            let tolerance = max(3, radius * 0.08)
+            guard abs(hypot(center.x, center.y) - radius) <= tolerance else { continue }
+            let firstOutside = samples.indices.dropFirst(i + 5).first {
+                let relative = samples[$0] - center
+                return abs(hypot(relative.x, relative.y) - radius) > tolerance
+            }
+            guard let firstOutside else { continue }
+            return RoundaboutGeometry(center: center, radius: radius, exitOffset: Double(firstOutside) * spacing)
+        }
+        return nil
+    }
+
+    static func isInside(_ progress: Double, entry: Double, exit: Double) -> Bool {
+        entry <= progress && progress < exit
+    }
+}
+
 private struct Guidance {
     private struct Segment {
         let a: MKMapPoint
@@ -2092,6 +2172,13 @@ private struct Guidance {
     private var segments: [Segment] = []
     private var maneuvers: [(position: Double, instruction: String, symbol: String)] = []
     private var framingManeuvers: [Double] = []
+    private struct Roundabout {
+        let entry: Double
+        let exit: Double
+        let center: MKMapPoint
+        let radius: Double
+    }
+    private var roundabouts: [Roundabout] = []
     private var length = 0.0
     private var progress = 0.0
     private var lastFix: CLLocation?
@@ -2102,6 +2189,7 @@ private struct Guidance {
     private(set) var confirmedDeviation = false
 
     init(route: TripRoute) {
+        var roundaboutEntries: [Double] = []
         for step in route.steps {
             let line = step.polyline
             if line.pointCount > 1 {
@@ -2120,8 +2208,13 @@ private struct Guidance {
             let symbol = Self.maneuverSymbol(for: step.instructions)
             maneuvers.append((length, step.instructions, symbol))
             switch symbol {
-            case "arrow.turn.up.right", "arrow.turn.up.left", "arrow.up.right", "arrow.up.left",
-                 "arrow.triangle.2.circlepath", "arrow.uturn.down":
+            case "arrow.triangle.2.circlepath":
+                let instruction = Self.normalizedInstruction(step.instructions)
+                if !["saia ", "deixe ", "exit ", "leave "].contains(where: { instruction.hasPrefix($0) }) {
+                    roundaboutEntries.append(length)
+                    framingManeuvers.append(length)
+                }
+            case "arrow.turn.up.right", "arrow.turn.up.left", "arrow.up.right", "arrow.up.left", "arrow.uturn.down":
                 framingManeuvers.append(length)
             case "signpost.right":
                 let instruction = Self.normalizedInstruction(step.instructions)
@@ -2133,6 +2226,37 @@ private struct Guidance {
                 break
             }
         }
+        for entry in roundaboutEntries {
+            if let roundabout = makeRoundabout(at: entry) { roundabouts.append(roundabout) }
+        }
+    }
+
+    private func makeRoundabout(at entry: Double) -> Roundabout? {
+        guard let coordinate = cameraPose(at: entry)?.coordinate, entry < length - 2 else { return nil }
+        let origin = MKMapPoint(coordinate)
+        let scale = MKMapPointsPerMeterAtLatitude(coordinate.latitude)
+        let next = framingManeuvers.first { $0 > entry + 1 } ?? length
+        let spacing = 5.0
+        let samples = stride(from: 0.0, through: min(320, next - entry), by: spacing).compactMap { offset -> SIMD2<Double>? in
+            guard let coordinate = cameraPose(at: entry + offset)?.coordinate else { return nil }
+            let point = MKMapPoint(coordinate)
+            return SIMD2(point.x - origin.x, origin.y - point.y) / scale
+        }
+        if let ring = RoundaboutGeometry.fit(samples: samples, spacing: spacing) {
+            let center = MKMapPoint(x: origin.x + ring.center.x * scale, y: origin.y - ring.center.y * scale)
+            return Roundabout(entry: entry, exit: min(next, entry + ring.exitOffset), center: center, radius: ring.radius)
+        }
+        // The route can omit most of the ring when the exit is close to the entrance.
+        let exit = min(next, entry + 40)
+        guard let midpoint = cameraPose(at: (entry + exit) / 2)?.coordinate else { return nil }
+        return Roundabout(entry: entry, exit: exit, center: MKMapPoint(midpoint), radius: 35)
+    }
+
+    var cameraRoundabout: (center: MKMapPoint, radius: Double)? {
+        guard !arrived, !offRoute, let ring = roundabouts.first(where: {
+            RoundaboutGeometry.isInside(progress, entry: $0.entry, exit: $0.exit)
+        }) else { return nil }
+        return (ring.center, ring.radius)
     }
 
     mutating func update(_ fix: CLLocation, restoring: Bool = false) {
