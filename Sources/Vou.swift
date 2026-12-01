@@ -1105,6 +1105,12 @@ private struct Satellite: UIViewRepresentable {
     private static let navigationDistance: CLLocationDistance = 200
     private static let maximumNavigationDistance: CLLocationDistance = 300
     private static let navigationPitch: CGFloat = 55
+    private static let browsingPitch: CGFloat = 15
+
+    private var cameraPitch: CGFloat {
+        guard showsPerspective else { return 0 }
+        return route == nil ? Self.browsingPitch : Self.navigationPitch
+    }
 
     private func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
         MKMapCamera(lookingAtCenter: coordinate, fromDistance: Self.navigationDistance,
@@ -1723,7 +1729,8 @@ private struct Satellite: UIViewRepresentable {
     private func updateMapStyle(_ map: MKMapView, state: Coordinator) {
         let trafficChanged = state.showingTraffic != showTrafficLayer
         let perspectiveChanged = state.showsPerspective != showsPerspective
-        guard trafficChanged || perspectiveChanged else { return }
+        let endingNavigation = state.route != nil && route == nil
+        guard trafficChanged || perspectiveChanged || endingNavigation else { return }
         let previousCamera = map.camera
         state.showsPerspective = showsPerspective
         map.isPitchEnabled = showsPerspective
@@ -1737,8 +1744,8 @@ private struct Satellite: UIViewRepresentable {
             }
         }
         if state.showingTraffic != nil {
-            if perspectiveChanged {
-                previousCamera.pitch = showsPerspective ? Self.navigationPitch : 0
+            if perspectiveChanged || endingNavigation {
+                previousCamera.pitch = cameraPitch
             }
             map.setCamera(previousCamera, animated: false)
         }
@@ -1747,7 +1754,7 @@ private struct Satellite: UIViewRepresentable {
     }
 
     private func camera(at point: CLLocationCoordinate2D, distance: CLLocationDistance = 750) -> MKMapCamera {
-        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: showsPerspective ? Self.navigationPitch : 0, heading: 0)
+        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: cameraPitch, heading: 0)
     }
 
     private func requestedCamera() -> MKMapCamera {
