@@ -1105,12 +1105,6 @@ private struct Satellite: UIViewRepresentable {
     private static let navigationDistance: CLLocationDistance = 200
     private static let maximumNavigationDistance: CLLocationDistance = 300
     private static let navigationPitch: CGFloat = 55
-    private static let browsingPitch: CGFloat = 15
-
-    private var cameraPitch: CGFloat {
-        guard showsPerspective else { return 0 }
-        return route == nil ? Self.browsingPitch : Self.navigationPitch
-    }
 
     private func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
         MKMapCamera(lookingAtCenter: coordinate, fromDistance: Self.navigationDistance,
@@ -1174,7 +1168,6 @@ private struct Satellite: UIViewRepresentable {
         var navigationControlsInset: CGFloat = 0
         private var lastFramingSample: CFTimeInterval = 0
         private var applyingNavigationPose = false
-        private var initialBrowsingPitch: CGFloat?
         private var lastCompassUpdate: CFTimeInterval = 0
         let navigationMarker: UIView = {
             let marker = UIView(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
@@ -1306,7 +1299,6 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func updatePerspectiveFraming(on map: MKMapView) {
-            initialBrowsingPitch = nil
             navigationFramingOffset = nil
             if following, route != nil, let navigationPose {
                 showNavigationPose(navigationPose, on: map)
@@ -1320,7 +1312,6 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
-            restoreInitialBrowsingPitchIfNeeded(on: mapView)
             guard route != nil, following, !touchingMap, !applyingNavigationPose,
                   !mapView.bounds.isEmpty, needsNavigationFraming(in: mapView) else { return }
             if let navigationPose {
@@ -1424,27 +1415,10 @@ private struct Satellite: UIViewRepresentable {
 
         func anchorCamera(on map: MKMapView, to camera: MKMapCamera, frameUser: Bool = true) {
             let target = camera.centerCoordinate
-            initialBrowsingPitch = route == nil && camera.pitch > 0 ? camera.pitch : nil
             if frameUser { frameLocation(camera, on: map) }
             map.setCamera(camera, animated: false)
             map.setCenter(camera.centerCoordinate, animated: false)
             locationAnchor = CLLocation(latitude: target.latitude, longitude: target.longitude)
-        }
-
-        private func restoreInitialBrowsingPitchIfNeeded(on map: MKMapView) {
-            guard let pitch = initialBrowsingPitch, route == nil, showsPerspective, map.window != nil,
-                  abs(map.camera.pitch - pitch) > 0.5 else { return }
-
-            // A new map can flatten the initial camera while laying out its first region.
-            initialBrowsingPitch = nil
-            DispatchQueue.main.async { [weak self, weak map] in
-                guard let self, let map, self.route == nil, self.showsPerspective,
-                      !self.touchingMap, !self.manuallyExploring else { return }
-                let camera = map.camera
-                guard abs(camera.pitch - pitch) > 0.5 else { return }
-                camera.pitch = pitch
-                map.setCamera(camera, animated: false)
-            }
         }
 
         func resetNorth(on map: MKMapView) {
@@ -1588,7 +1562,6 @@ private struct Satellite: UIViewRepresentable {
             automaticReturn = nil
 
             if touching {
-                initialBrowsingPitch = nil
                 stopNavigationCamera()
                 if moved && !manuallyExploring {
                     following = false
@@ -1637,7 +1610,6 @@ private struct Satellite: UIViewRepresentable {
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
             guard !applyingNavigationPose else { return }
-            restoreInitialBrowsingPitchIfNeeded(on: mapView)
             if route != nil { updateNavigationMarker(on: mapView) }
             reportHeading(mapView.camera.heading)
             updateVisibility(mapView)
@@ -1751,8 +1723,7 @@ private struct Satellite: UIViewRepresentable {
     private func updateMapStyle(_ map: MKMapView, state: Coordinator) {
         let trafficChanged = state.showingTraffic != showTrafficLayer
         let perspectiveChanged = state.showsPerspective != showsPerspective
-        let endingNavigation = state.route != nil && route == nil
-        guard trafficChanged || perspectiveChanged || endingNavigation else { return }
+        guard trafficChanged || perspectiveChanged else { return }
         let previousCamera = map.camera
         state.showsPerspective = showsPerspective
         map.isPitchEnabled = showsPerspective
@@ -1766,8 +1737,8 @@ private struct Satellite: UIViewRepresentable {
             }
         }
         if state.showingTraffic != nil {
-            if perspectiveChanged || endingNavigation {
-                previousCamera.pitch = cameraPitch
+            if perspectiveChanged {
+                previousCamera.pitch = showsPerspective ? Self.navigationPitch : 0
             }
             map.setCamera(previousCamera, animated: false)
         }
@@ -1776,7 +1747,7 @@ private struct Satellite: UIViewRepresentable {
     }
 
     private func camera(at point: CLLocationCoordinate2D, distance: CLLocationDistance = 750) -> MKMapCamera {
-        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: cameraPitch, heading: 0)
+        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: showsPerspective ? Self.navigationPitch : 0, heading: 0)
     }
 
     private func requestedCamera() -> MKMapCamera {
