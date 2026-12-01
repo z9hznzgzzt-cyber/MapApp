@@ -1242,14 +1242,7 @@ private struct Satellite: UIViewRepresentable {
             } else {
                 map.setCenter(camera.centerCoordinate, animated: false)
             }
-            if shouldCalibrate,
-               let offset = projectedFramingOffset(on: map, maximum: pose.distance * Self.maximumFramingOffsetFraction),
-               abs(offset - (navigationFramingOffset ?? 0)) > 0.5 {
-                // Calibrate against the projection of the applied camera before placing the marker.
-                navigationFramingOffset = offset
-                setFramedCenter(of: camera, at: pose.point.coordinate, offset: offset)
-                map.setCenter(camera.centerCoordinate, animated: false)
-            }
+            if shouldCalibrate { calibrateNavigationFraming(around: pose, on: map) }
             navigationPose = pose
             if needsCameraUpdate { reportHeading(camera.heading, throttled: true) }
 
@@ -1330,7 +1323,7 @@ private struct Satellite: UIViewRepresentable {
 
         private func userScreenPoint(in map: MKMapView) -> CGPoint {
             let inset = route == nil ? map.layoutMargins.bottom : navigationControlsInset
-            let lowerLimit = map.bounds.maxY - inset - 12
+            let lowerLimit = map.bounds.maxY - inset - (route == nil ? 12 : 24)
             let fraction: CGFloat = route == nil ? 0.8 : 0.75
             let y = max(map.bounds.midY, min(map.bounds.minY + map.bounds.height * fraction, lowerLimit))
             return CGPoint(x: map.bounds.midX, y: y)
@@ -1351,6 +1344,30 @@ private struct Satellite: UIViewRepresentable {
             guard CLLocationCoordinate2DIsValid(target) else { return nil }
             let projected = MKMapPoint(center).distance(to: MKMapPoint(target))
             return projected <= maximum ? projected : nil
+        }
+
+        private func calibrateNavigationFraming(around pose: NavigationPose, on map: MKMapView) {
+            let maximum = pose.distance * Self.maximumFramingOffsetFraction
+            guard var offset = projectedFramingOffset(on: map, maximum: maximum) else { return }
+
+            let coordinate = pose.point.coordinate
+            let targetY = userScreenPoint(in: map).y
+            let camera = map.camera
+            for _ in 0..<3 {
+                navigationFramingOffset = offset
+                setFramedCenter(of: camera, at: coordinate, offset: offset)
+                map.setCenter(camera.centerCoordinate, animated: false)
+                let y = map.convert(coordinate, toPointTo: map).y
+                let error = targetY - y
+                guard abs(error) > 3 else { return }
+
+                let centerY = map.convert(map.camera.centerCoordinate, toPointTo: map).y
+                let deltaY = y - centerY
+                guard offset > 0, deltaY > 1 else { return }
+                let next = min(maximum, max(0, offset + Double(error / deltaY) * offset))
+                guard abs(next - offset) > 0.5 else { return }
+                offset = next
+            }
         }
 
         private func frameLocation(_ camera: MKMapCamera, on map: MKMapView) {
