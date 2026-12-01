@@ -183,8 +183,8 @@ workflows:
                 '    @State private var bottomPanelHeight: CGFloat = 60\n    @State private var baselineExtraInset: CGFloat = 0')
           place('attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,',
                 'attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10 + baselineExtraInset,')
-          place('            if shouldCalibrate,',
-                '            if shouldCalibrate { baselineFramingCalibrations += 1 }\n            if shouldCalibrate,')
+          place('            if shouldCalibrate { calibrateNavigationFraming(around: pose, on: map) }',
+                '            if shouldCalibrate { baselineFramingCalibrations += 1 }\n            if shouldCalibrate { calibrateNavigationFraming(around: pose, on: map) }')
           p.write_text(s + '\n' + Path('/tmp/camera-baseline.swift').read_text())
           BASELINE_4
           cat > /tmp/run-camera-baseline.py <<'BASELINE_5'
@@ -351,22 +351,15 @@ workflows:
                        frameLocation(camera, on: map)
                        applyingNavigationPose = true
                        defer { applyingNavigationPose = false }
-          @@ -1240,6 +1242,14 @@
+          @@ -1240,6 +1242,7 @@
                        } else {
                            map.setCenter(camera.centerCoordinate, animated: false)
                        }
-          +            if shouldCalibrate,
-          +               let offset = projectedFramingOffset(on: map, maximum: pose.distance * Self.maximumFramingOffsetFraction),
-          +               abs(offset - (navigationFramingOffset ?? 0)) > 0.5 {
-          +                // Calibrate against the projection of the applied camera before placing the marker.
-          +                navigationFramingOffset = offset
-          +                setFramedCenter(of: camera, at: pose.point.coordinate, offset: offset)
-          +                map.setCenter(camera.centerCoordinate, animated: false)
-          +            }
+          +            if shouldCalibrate { calibrateNavigationFraming(around: pose, on: map) }
                        navigationPose = pose
                        if needsCameraUpdate { reportHeading(camera.heading, throttled: true) }
            
-          @@ -1269,7 +1279,7 @@
+          @@ -1269,7 +1272,7 @@
                        if abs(error) > 18 {
                            let distance = camera.centerCoordinateDistance
                            let correction = max(-1.5, min(1.5, Double(error / viewport.height) * distance * 0.18))
@@ -375,7 +368,7 @@ workflows:
                        }
                    }
            
-          @@ -1302,9 +1312,15 @@
+          @@ -1302,9 +1305,15 @@
                        }
                    }
            
@@ -393,7 +386,14 @@ workflows:
                        if let navigationPose {
                            showNavigationPose(navigationPose, on: mapView)
                        } else {
-          @@ -1320,39 +1336,57 @@
+          @@ -1314,45 +1323,87 @@
+           
+                   private func userScreenPoint(in map: MKMapView) -> CGPoint {
+                       let inset = route == nil ? map.layoutMargins.bottom : navigationControlsInset
+          -            let lowerLimit = map.bounds.maxY - inset - 12
+          +            let lowerLimit = map.bounds.maxY - inset - (route == nil ? 12 : 24)
+                       let fraction: CGFloat = route == nil ? 0.8 : 0.75
+                       let y = max(map.bounds.midY, min(map.bounds.minY + map.bounds.height * fraction, lowerLimit))
                        return CGPoint(x: map.bounds.midX, y: y)
                    }
            
@@ -412,6 +412,30 @@ workflows:
           +            guard CLLocationCoordinate2DIsValid(target) else { return nil }
           +            let projected = MKMapPoint(center).distance(to: MKMapPoint(target))
           +            return projected <= maximum ? projected : nil
+          +        }
+          +
+          +        private func calibrateNavigationFraming(around pose: NavigationPose, on map: MKMapView) {
+          +            let maximum = pose.distance * Self.maximumFramingOffsetFraction
+          +            guard var offset = projectedFramingOffset(on: map, maximum: maximum) else { return }
+          +
+          +            let coordinate = pose.point.coordinate
+          +            let targetY = userScreenPoint(in: map).y
+          +            let camera = map.camera
+          +            for _ in 0..<3 {
+          +                navigationFramingOffset = offset
+          +                setFramedCenter(of: camera, at: coordinate, offset: offset)
+          +                map.setCenter(camera.centerCoordinate, animated: false)
+          +                let y = map.convert(coordinate, toPointTo: map).y
+          +                let error = targetY - y
+          +                guard abs(error) > 3 else { return }
+          +
+          +                let centerY = map.convert(map.camera.centerCoordinate, toPointTo: map).y
+          +                let deltaY = y - centerY
+          +                guard offset > 0, deltaY > 1 else { return }
+          +                let next = min(maximum, max(0, offset + Double(error / deltaY) * offset))
+          +                guard abs(next - offset) > 0.5 else { return }
+          +                offset = next
+          +            }
           +        }
           +
                    private func frameLocation(_ camera: MKMapCamera, on map: MKMapView) {
@@ -475,7 +499,7 @@ workflows:
                        let point = MKMapPoint(target)
                        let bearing = camera.heading * .pi / 180
                        let scale = MKMapPointsPerMeterAtLatitude(target.latitude)
-          @@ -1798,6 +1832,7 @@
+          @@ -1798,6 +1849,7 @@
                            state.followLocation(on: map, to: requestedCamera())
                        }
                    }
@@ -485,7 +509,7 @@ workflows:
            }
           FRAMING_FIX_PATCH
           git apply /tmp/ajuste-camera.patch
-          test "$(git hash-object Sources/Vou.swift)" = f62dad8e9cecc2ef3a9791e35c183fac8259bcce
+          test "$(git hash-object Sources/Vou.swift)" = 35d7bee9bafd956275098542f7f0793b15f22871
           python3 /tmp/prepare-baseline.py
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
