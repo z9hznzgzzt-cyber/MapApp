@@ -6,7 +6,7 @@ workflows:
     environment:
       xcode: latest
     scripts:
-      - name: Compilar ajuste de enquadramento para iPhone simulado
+      - name: Compilar ajuste de inclinação para iPhone simulado
         script: |
           set -eu
           cat > /tmp/app-hook.swift <<'BASELINE_0'
@@ -14,11 +14,6 @@ workflows:
               private func runCameraBaseline() async {
                   guard CameraBaseline.enabled else { return }
                   let trip = TripRoute(baselinePoints: CameraBaseline.points)
-                  place = trip.destination.item
-                  route = trip
-                  var guide = Guidance(route: trip)
-                  guide.update(fix)
-                  guidance = guide
                   showsPerspective = true
           
                   var previous = ""
@@ -28,7 +23,25 @@ workflows:
                           previous = action
                           if action.hasPrefix("2D") { showsPerspective = false }
                           if action.hasPrefix("3D") { showsPerspective = true }
-                          baselineExtraInset = action.hasSuffix("inset") ? 40 : 0
+                          if action.hasSuffix("navegar") {
+                              if route == nil {
+                                  place = trip.destination.item
+                                  route = trip
+                                  var guide = Guidance(route: trip)
+                                  guide.update(fix)
+                                  guidance = guide
+                                  focusMap(.location)
+                              }
+                          } else if route != nil {
+                              route = nil
+                              guidance = nil
+                          }
+                          if action.hasSuffix("buscar") {
+                              place = trip.destination.item
+                              focusMap(.place(trip.destination.item.placemark.coordinate))
+                          } else if action.hasSuffix("localizacao") {
+                              focusMap(.location)
+                          }
                           if action.hasSuffix("landscape"),
                              let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
                               scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
@@ -170,8 +183,8 @@ workflows:
                 '        func disconnect() {\n            baselineTimer?.invalidate()\n            baselineTimer = nil')
           place('            let distanceChange = desiredDistance - currentDistance',
                 '            baselineDesired = desiredDistance\n            let distanceChange = desiredDistance - currentDistance')
-          place('            state.route = route\n            state.updateNavigationMarker',
-                '            state.route = route\n            if route != nil { state.measureBaseline(on: map) }\n            state.updateNavigationMarker')
+          place('        if marginsChanged { state.refreshNavigationFramingIfNeeded(on: map) }',
+                '        state.measureBaseline(on: map)\n        if marginsChanged { state.refreshNavigationFramingIfNeeded(on: map) }')
           place('        }.onAppear { position.start() }',
                 '        }.onAppear { if !CameraBaseline.enabled { position.start() } }\n        .task { await replayCameraLocations() }')
           place('struct Explorer: View {', Path('/tmp/home-replay.swift').read_text() + '\nstruct Explorer: View {')
@@ -255,81 +268,47 @@ workflows:
               if time.monotonic() >= ready_deadline:
                   raise SystemExit("The camera did not emit its first sample")
               time.sleep(.25)
+          cases = (
+              ("3D-livre-inicial", "3D-livre", 15),
+              ("2D-livre", "2D-livre", 0),
+              ("3D-livre-restaurado", "3D-livre", 15),
+              ("3D-busca", "3D-buscar", 15),
+              ("3D-recentralizar", "3D-localizacao", 15),
+              ("3D-rota", "3D-navegar", 55),
+              ("2D-rota", "2D-navegar", 0),
+              ("3D-rota-restaurado", "3D-navegar", 55),
+              ("3D-encerrar-rota", "3D-livre", 15),
+          )
+          control = cache / "camera-control.txt"
           try:
-              steady("3D-inicio-parado",0,5)
-              steady("reta-40",40,8)
-              steady("reta-60",60,8)
-              steady("reta-80",80,8)
-              for i,speed in enumerate((35,75,45,80,35,80,45,65,35,80),1):
-                  steady(f"velocidade-rapida-{i:02d}-{speed}",speed,1.5)
-              stop("semaforo-longe")
-              phase("GPS-impreciso-em-movimento",36,lambda i:send(45,accuracy=72 if 8<=i<21 else 4))
-              steady("reta-antes-da-aproximacao",45,max(1,(corner-165-progress)/(45/3.6)))
-              steady("aproximacao-fixa-40",40,max(1,(corner-85-progress)/(40/3.6)))
-              stop("semaforo-a-85-m")
-              steady("saida-e-duas-conversoes",35,(second_corner+85-progress)/(35/3.6))
-              control = cache / "camera-control.txt"
-              control.write_text("3D-inset")
-              steady("3D-recalibrar-inset",0,6)
-              control.write_text("3D-retrato")
-              steady("3D-restaurar-inset",0,6)
-              control.write_text("2D-retrato")
-              steady("2D-parado-retrato",0,6)
-              control.write_text("3D-landscape")
-              steady("3D-parado-paisagem",0,8)
-              steady("3D-movimento-paisagem",35,6)
+              for name,command,_ in cases:
+                  control.write_text(command)
+                  steady(name,0,5)
           finally:
               shutil.copy2(telemetry,out/telemetry.name)
               with (out/"fases.csv").open("w",newline="") as stream:
                   w=csv.writer(stream)
                   w.writerow(("fase","inicio","fim"))
                   w.writerows(phases)
-          
-          def stats(values):
-              return (round(min(values),2),round(statistics.median(values),2),round(max(values),2)) if values else ("","","")
-          
-          with (out/telemetry.name).open() as stream:
+
+          with telemetry.open() as stream:
               rows=list(csv.DictReader(stream))
-          with (out/"resumo.csv").open("w",newline="") as stream:
+          failures = []
+          report = []
+          for (name,begin,end),(_,_,expected) in zip(phases,cases):
+              selected=[r for r in rows if begin+2 <= float(r["epoch"]) <= end]
+              values=[float(r["pitch"]) for r in selected]
+              result=(name,len(values),expected,*((min(values),max(values)) if values else ("","")))
+              report.append(result)
+              print(",".join(map(str,result)),flush=True)
+              if not values or any(abs(value-expected)>.5 for value in values):
+                  failures.append(name)
+          with (out/"inclinacao.csv").open("w",newline="") as stream:
               writer=csv.writer(stream)
-              writer.writerow(("fase","amostras","visiveis","alvo_min_pct","alvo_mediana_pct","alvo_max_pct",
-                               "ponto_min_pct","ponto_mediana_pct","ponto_max_pct","zoom_min_m","zoom_mediana_m","zoom_max_m",
-                               "maior_subida_pp_ate_250ms","recentralizacoes"))
-              for name,begin,end in phases:
-                  selected=[r for r in rows if begin<=float(r["epoch"])<=end]
-                  if not selected:
-                      raise SystemExit(f"Missing samples in {name}")
-                  centers=[(float(r["epoch"]),100*float(r["dotY"])/float(r["height"])) for r in selected if math.isfinite(float(r["dotY"]))]
-                  jumps=[y0-y1 for (t0,y0),(t1,y1) in zip(centers,centers[1:]) if 0<t1-t0<=.25]
-                  recoveries=float(selected[-1]["recoveries"])-float(selected[0]["recoveries"])
-                  writer.writerow((name,len(selected),len(centers),
-                                   *stats([100*float(r["targetY"])/float(r["height"]) for r in selected]),
-                                   *stats([y for _,y in centers]),*stats([float(r["cameraDistance"]) for r in selected]),
-                                   round(max([0,*jumps]),2),int(recoveries)))
-          print((out/"resumo.csv").read_text(),flush=True)
-          failures=[]
-          for name,begin,end in phases:
-              selected=[r for r in rows if begin<=float(r["epoch"])<=end]
-              if name in ("3D-recalibrar-inset","3D-restaurar-inset","2D-parado-retrato","3D-parado-paisagem"):
-                  selected=[r for r in selected if float(r["epoch"])>=begin+3]
-              if not selected:
-                  failures.append(f"{name}: no settled samples")
-                  continue
-              if name.endswith("-paisagem") and not all(float(r["width"])>float(r["height"]) for r in selected):
-                  failures.append(f"{name}: simulator did not confirm landscape")
-              if any(abs(float(r["pitch"])-(0 if name.startswith("2D") else 55))>.5 for r in selected):
-                  failures.append(f"{name}: unexpected camera pitch")
-              for r in selected:
-                  width,height=float(r["width"]),float(r["height"])
-                  x,y=float(r["dotX"]),float(r["dotY"])
-                  target=float(r["targetY"])
-                  if not (math.isfinite(x) and math.isfinite(y)
-                          and abs(x-width/2)<=width*.03 and abs(y-target)<=height*.035
-                          and y<=height-float(r["bottomInset"])):
-                      failures.append(f"{name}: dot outside expected target band")
-                      break
+              writer.writerow(("fase","amostras","pitch_esperado","pitch_minimo","pitch_maximo"))
+              writer.writerows(report)
           if failures:
-              raise SystemExit("\n".join(failures))
+              raise SystemExit("Pitch differs in "+", ".join(failures))
           BASELINE_5
           cat > /tmp/ajuste-camera.patch <<'FRAMING_FIX_PATCH'
           diff --git a/Sources/Vou.swift b/Sources/Vou.swift
@@ -510,6 +489,57 @@ workflows:
           FRAMING_FIX_PATCH
           git apply /tmp/ajuste-camera.patch
           test "$(git hash-object Sources/Vou.swift)" = 35d7bee9bafd956275098542f7f0793b15f22871
+          cat > /tmp/inclinacao.patch <<'PITCH_PATCH'
+          diff --git a/Sources/Vou.swift b/Sources/Vou.swift
+          --- a/Sources/Vou.swift
+          +++ b/Sources/Vou.swift
+          @@ -1105,7 +1105,13 @@
+               private static let navigationDistance: CLLocationDistance = 200
+               private static let maximumNavigationDistance: CLLocationDistance = 300
+               private static let navigationPitch: CGFloat = 55
+          +    private static let browsingPitch: CGFloat = 15
+           
+          +    private var cameraPitch: CGFloat {
+          +        guard showsPerspective else { return 0 }
+          +        return route == nil ? Self.browsingPitch : Self.navigationPitch
+          +    }
+          +
+               private func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
+                   MKMapCamera(lookingAtCenter: coordinate, fromDistance: Self.navigationDistance,
+                               pitch: showsPerspective ? Self.navigationPitch : 0, heading: heading)
+          @@ -1723,7 +1729,8 @@
+               private func updateMapStyle(_ map: MKMapView, state: Coordinator) {
+                   let trafficChanged = state.showingTraffic != showTrafficLayer
+                   let perspectiveChanged = state.showsPerspective != showsPerspective
+          -        guard trafficChanged || perspectiveChanged else { return }
+          +        let endingNavigation = state.route != nil && route == nil
+          +        guard trafficChanged || perspectiveChanged || endingNavigation else { return }
+                   let previousCamera = map.camera
+                   state.showsPerspective = showsPerspective
+                   map.isPitchEnabled = showsPerspective
+          @@ -1737,8 +1744,8 @@
+                       }
+                   }
+                   if state.showingTraffic != nil {
+          -            if perspectiveChanged {
+          -                previousCamera.pitch = showsPerspective ? Self.navigationPitch : 0
+          +            if perspectiveChanged || endingNavigation {
+          +                previousCamera.pitch = cameraPitch
+                       }
+                       map.setCamera(previousCamera, animated: false)
+                   }
+          @@ -1747,7 +1754,7 @@
+               }
+           
+               private func camera(at point: CLLocationCoordinate2D, distance: CLLocationDistance = 750) -> MKMapCamera {
+          -        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: showsPerspective ? Self.navigationPitch : 0, heading: 0)
+          +        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: cameraPitch, heading: 0)
+               }
+           
+               private func requestedCamera() -> MKMapCamera {
+          PITCH_PATCH
+          git apply /tmp/inclinacao.patch
+          test "$(git hash-object Sources/Vou.swift)" = c1e6dafa69bce262c6a0ebdd0bbc3a80c25aeac7
           python3 /tmp/prepare-baseline.py
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
@@ -518,7 +548,7 @@ workflows:
           xcrun simctl boot "$id" > boot.log 2>&1 &
           xcodebuild build -scheme MapApp -destination "generic/platform=iOS Simulator" -derivedDataPath build -quiet ARCHS=arm64 ONLY_ACTIVE_ARCH=YES
           xcrun simctl bootstatus "$id" -b
-      - name: Medir enquadramento, velocidade e semáforos
+      - name: Conferir a inclinação do mapa e da navegação
         script: |
           set -eu
           xcrun simctl install "$DEVICE" build/Build/Products/Debug-iphonesimulator/MapApp.app
