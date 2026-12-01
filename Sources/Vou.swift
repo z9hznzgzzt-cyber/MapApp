@@ -1148,6 +1148,19 @@ private struct NavigationCameraZoom {
     }
 }
 
+private struct ManeuverCameraPreview {
+    let position: Double
+    let entryRemaining: Double
+    let entryDistance: Double
+    let entryWeight: Double
+    var target: (distance: Double, rotation: Double)
+
+    func weight(remaining: Double) -> Double {
+        let blendLength = entryRemaining > 500 ? 150.0 : 100.0
+        return min(1, entryWeight + max(0, entryRemaining - remaining) / blendLength)
+    }
+}
+
 private struct ManeuverCameraFraming {
     private let edges: [(vector: SIMD2<Double>, originArea: Double)]
 
@@ -1183,8 +1196,8 @@ private struct ManeuverCameraFraming {
         return distance
     }
 
-    func target(for points: [SIMD2<Double>], heading: Double, baseDistance: Double,
-                weight: Double, allowsRotation: Bool) -> (distance: Double, rotation: Double) {
+    func target(for points: [SIMD2<Double>], heading: Double, appliedHeading: Double,
+                entryDistance: Double, weight: Double, allowsRotation: Bool) -> (distance: Double, rotation: Double) {
         let maximum = NavigationCameraZoom.maximumDistance
         let straight = distanceToFit(points, heading: heading)
         var distance = straight
@@ -1204,8 +1217,10 @@ private struct ManeuverCameraFraming {
                 }
             }
         }
-        let framedDistance = max(baseDistance, min(maximum, distance))
-        return (baseDistance + (framedDistance - baseDistance) * weight, rotation * weight)
+        // Keep the exit in view while the actual camera is still turning toward the target.
+        let visibleDistance = max(distance, distanceToFit(points, heading: appliedHeading))
+        let framedDistance = max(NavigationCameraZoom.stoppedDistance, min(maximum, visibleDistance))
+        return (entryDistance + (framedDistance - entryDistance) * weight, rotation * weight)
     }
 
     static func limitedRotation(from current: Double, toward target: Double, duration: TimeInterval) -> Double {
@@ -1274,6 +1289,7 @@ private struct Satellite: UIViewRepresentable {
         }
 
         private var navigationZoom = NavigationCameraZoom()
+        private var maneuverPreview: ManeuverCameraPreview?
         private var maneuverHeadingOffset = 0.0
         private var lastNavigationFix: CLLocation?
         private var navigationHeading: CLLocationDirection?
@@ -1646,20 +1662,34 @@ private struct Satellite: UIViewRepresentable {
             animateNavigationCamera(on: map, from: from, to: target, duration: duration)
         }
 
+        func resetManeuverCameraPreview() {
+            maneuverPreview = nil
+        }
+
         private func maneuverCameraTarget(on map: MKMapView, from user: MKMapPoint, heading: Double,
                                           at timestamp: Date, baseDistance: Double) -> (distance: Double, rotation: Double)? {
-            guard let guidance, let progress = guidance.cameraProgress,
-                  abs(progress.timestamp.timeIntervalSince(timestamp)) <= 3,
-                  let preview = guidance.cameraManeuver else { return nil }
-            let weight = navigationZoom.previewWeight(at: preview.distance)
-            guard weight > 0 else { return nil }
+            guard let guidance, let progress = guidance.cameraProgress, let preview = guidance.cameraManeuver else {
+                maneuverPreview = nil
+                return nil
+            }
+            guard abs(progress.timestamp.timeIntervalSince(timestamp)) <= 3 else { return maneuverPreview?.target }
+
+            if maneuverPreview?.position != preview.position {
+                maneuverPreview = nil
+                let weight = navigationZoom.previewWeight(at: preview.distance)
+                guard weight > 0 else { return nil }
+                maneuverPreview = ManeuverCameraPreview(position: preview.position, entryRemaining: preview.distance,
+                                                        entryDistance: baseDistance, entryWeight: weight,
+                                                        target: (baseDistance, 0))
+            }
+            guard let active = maneuverPreview else { return nil }
 
             let anchor = userScreenPoint(in: map)
             let bounds = map.bounds
             let top = max(bounds.minY + bounds.height * (showsPerspective ? 0.28 : 0.15),
                           bounds.minY + navigationBannerInset)
             let bottom = min(bounds.maxY - navigationControlsInset - 12, anchor.y + 10)
-            guard top < anchor.y, anchor.y < bottom, bounds.width > 48 else { return nil }
+            guard top < anchor.y, anchor.y < bottom, bounds.width > 48 else { return active.target }
 
             func groundPoint(at pixel: CGPoint) -> MKMapPoint? {
                 let coordinate = map.convert(pixel, toCoordinateFrom: map)
@@ -1667,7 +1697,7 @@ private struct Satellite: UIViewRepresentable {
             }
 
             let camera = map.camera
-            guard camera.centerCoordinateDistance > 0, let origin = groundPoint(at: anchor) else { return nil }
+            guard camera.centerCoordinateDistance > 0, let origin = groundPoint(at: anchor) else { return active.target }
             let left = bounds.minX + 24
             let right = bounds.maxX - 24
             let corners = [CGPoint(x: left, y: top), CGPoint(x: right, y: top),
@@ -1678,10 +1708,13 @@ private struct Satellite: UIViewRepresentable {
                         / camera.centerCoordinateDistance
                 }
             }
-            guard let framing = ManeuverCameraFraming(footprint: footprint) else { return nil }
+            guard let framing = ManeuverCameraFraming(footprint: footprint) else { return active.target }
             let points = preview.coordinates.map { Self.groundVector(from: user, to: MKMapPoint($0)) }
-            return framing.target(for: points, heading: heading, baseDistance: baseDistance,
-                                  weight: weight, allowsRotation: !navigationNorthUp)
+            let target = framing.target(for: points, heading: heading, appliedHeading: camera.heading,
+                                        entryDistance: active.entryDistance, weight: active.weight(remaining: preview.distance),
+                                        allowsRotation: !navigationNorthUp)
+            maneuverPreview?.target = target
+            return target
         }
 
         private static func groundVector(from origin: MKMapPoint, to point: MKMapPoint) -> SIMD2<Double> {
@@ -1964,6 +1997,7 @@ private struct Satellite: UIViewRepresentable {
         }
         if state.route !== route {
             state.route = route
+            state.resetManeuverCameraPreview()
             state.updateNavigationMarker(on: map)
             state.replaceRouteLines(on: map, with: route, fraction: guidance?.travelledFraction ?? 0)
         }
@@ -2208,7 +2242,7 @@ private struct Guidance {
         return "signpost.right"
     }
 
-    var cameraManeuver: (distance: Double, coordinates: [CLLocationCoordinate2D])? {
+    var cameraManeuver: (position: Double, distance: Double, coordinates: [CLLocationCoordinate2D])? {
         guard !arrived, !offRoute,
               let index = framingManeuvers.firstIndex(where: { $0 >= progress && $0 < length - 2 }) else { return nil }
         let maneuver = framingManeuvers[index]
@@ -2217,7 +2251,7 @@ private struct Guidance {
         let positions = [maneuver, (maneuver + exit) / 2, exit]
         let coordinates = positions.compactMap { cameraPose(at: $0)?.coordinate }
         guard !coordinates.isEmpty else { return nil }
-        return (maneuver - progress, coordinates)
+        return (maneuver, maneuver - progress, coordinates)
     }
 
     var upcomingManeuverPosition: Double { next?.position ?? length }
