@@ -2,17 +2,14 @@ workflows:
   teste-camera:
     name: Overlane no simulador
     instance_type: mac_mini_m2
-    max_build_duration: 20
+    max_build_duration: 15
     environment:
       xcode: latest
-      ios_signing:
-        distribution_type: development
-        bundle_identifier: app.topaz5224.elephant1433
     scripts:
-      - name: Gerar projeto e aplicar assinatura
+      - name: Validar a curva de zoom em Swift
         script: |
           set -eu
-          cat > /tmp/overlane-1-1-0.patch <<'OVERLANE_PATCH_0'
+          cat > /tmp/camera-0.patch <<'CAMERA_0'
           diff --git a/Sources/Vou.swift b/Sources/Vou.swift
           --- a/Sources/Vou.swift
           +++ b/Sources/Vou.swift
@@ -188,177 +185,208 @@ workflows:
                    state.updateVisibility(map)
                }
            }
-          OVERLANE_PATCH_0
-          git apply /tmp/overlane-1-1-0.patch
-          cat > /tmp/overlane-1-1-1.patch <<'OVERLANE_PATCH_1'
+          CAMERA_0
+          git apply /tmp/camera-0.patch
+          cat > /tmp/camera-1.patch <<'CAMERA_1'
           diff --git a/Sources/Vou.swift b/Sources/Vou.swift
           --- a/Sources/Vou.swift
           +++ b/Sources/Vou.swift
-          @@ -1105,7 +1105,13 @@
-               private static let navigationDistance: CLLocationDistance = 200
-               private static let maximumNavigationDistance: CLLocationDistance = 300
-               private static let navigationPitch: CGFloat = 55
-          +    private static let browsingPitch: CGFloat = 15
+          @@ -228,7 +228,7 @@
+                                                   .accessibilityHidden(true)
+                                               let distance = guidance.distanceLabel
+                                               if !distance.isEmpty {
+          -                                        Text(distance.hasPrefix("Em ") ? String(distance.dropFirst(3)) : distance)
+          +                                        Text(distance)
+                                                       .font(.title3.weight(.semibold))
+                                                       .multilineTextAlignment(.center)
+                                               }
+          @@ -1092,6 +1092,49 @@
+               let target: Target
+           }
            
-          +    private var cameraPitch: CGFloat {
-          +        guard showsPerspective else { return 0 }
-          +        return route == nil ? Self.browsingPitch : Self.navigationPitch
-          +    }
+          +private struct NavigationCameraZoom {
+          +    static let stoppedDistance = 200.0
+          +    private static let maneuverDistance = 300.0
+          +    private static let maximumSpeedKmh = 110.0
           +
-               private func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
-                   MKMapCamera(lookingAtCenter: coordinate, fromDistance: Self.navigationDistance,
-                               pitch: showsPerspective ? Self.navigationPitch : 0, heading: heading)
-          @@ -1723,7 +1729,8 @@
-               private func updateMapStyle(_ map: MKMapView, state: Coordinator) {
-                   let trafficChanged = state.showingTraffic != showTrafficLayer
-                   let perspectiveChanged = state.showsPerspective != showsPerspective
-          -        guard trafficChanged || perspectiveChanged else { return }
-          +        let endingNavigation = state.route != nil && route == nil
-          +        guard trafficChanged || perspectiveChanged || endingNavigation else { return }
-                   let previousCamera = map.camera
-                   state.showsPerspective = showsPerspective
-                   map.isPitchEnabled = showsPerspective
-          @@ -1737,8 +1744,8 @@
-                       }
-                   }
-                   if state.showingTraffic != nil {
-          -            if perspectiveChanged {
-          -                previousCamera.pitch = showsPerspective ? Self.navigationPitch : 0
-          +            if perspectiveChanged || endingNavigation {
-          +                previousCamera.pitch = cameraPitch
-                       }
-                       map.setCamera(previousCamera, animated: false)
-                   }
-          @@ -1747,7 +1754,7 @@
-               }
-           
-               private func camera(at point: CLLocationCoordinate2D, distance: CLLocationDistance = 750) -> MKMapCamera {
-          -        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: showsPerspective ? Self.navigationPitch : 0, heading: 0)
-          +        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: cameraPitch, heading: 0)
-               }
-           
-               private func requestedCamera() -> MKMapCamera {
-          OVERLANE_PATCH_1
-          git apply /tmp/overlane-1-1-1.patch
-          cat > /tmp/overlane-1-1-2.patch <<'OVERLANE_PATCH_2'
-          diff --git a/Sources/Vou.swift b/Sources/Vou.swift
-          --- a/Sources/Vou.swift
-          +++ b/Sources/Vou.swift
-          @@ -1174,6 +1174,7 @@
-                   var navigationControlsInset: CGFloat = 0
-                   private var lastFramingSample: CFTimeInterval = 0
-                   private var applyingNavigationPose = false
-          +        private var initialBrowsingPitch: CGFloat?
-                   private var lastCompassUpdate: CFTimeInterval = 0
-                   let navigationMarker: UIView = {
-                       let marker = UIView(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
-          @@ -1305,6 +1306,7 @@
-                   }
-           
-                   func updatePerspectiveFraming(on map: MKMapView) {
-          +            initialBrowsingPitch = nil
-                       navigationFramingOffset = nil
-                       if following, route != nil, let navigationPose {
-                           showNavigationPose(navigationPose, on: map)
-          @@ -1318,6 +1320,7 @@
-                   }
-           
-                   func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
-          +            restoreInitialBrowsingPitchIfNeeded(on: mapView)
-                       guard route != nil, following, !touchingMap, !applyingNavigationPose,
-                             !mapView.bounds.isEmpty, needsNavigationFraming(in: mapView) else { return }
-                       if let navigationPose {
-          @@ -1421,12 +1424,29 @@
-           
-                   func anchorCamera(on map: MKMapView, to camera: MKMapCamera, frameUser: Bool = true) {
-                       let target = camera.centerCoordinate
-          +            initialBrowsingPitch = route == nil && camera.pitch > 0 ? camera.pitch : nil
-                       if frameUser { frameLocation(camera, on: map) }
-                       map.setCamera(camera, animated: false)
-                       map.setCenter(camera.centerCoordinate, animated: false)
-                       locationAnchor = CLLocation(latitude: target.latitude, longitude: target.longitude)
-                   }
-           
-          +        private func restoreInitialBrowsingPitchIfNeeded(on map: MKMapView) {
-          +            guard let pitch = initialBrowsingPitch, route == nil, showsPerspective, map.window != nil,
-          +                  abs(map.camera.pitch - pitch) > 0.5 else { return }
+          +    private var filteredSpeedKmh: Double?
+          +    private var stoppedSince: Date?
           +
-          +            // A new map can flatten the initial camera while laying out its first region.
-          +            initialBrowsingPitch = nil
-          +            DispatchQueue.main.async { [weak self, weak map] in
-          +                guard let self, let map, self.route == nil, self.showsPerspective,
-          +                      !self.touchingMap, !self.manuallyExploring else { return }
-          +                let camera = map.camera
-          +                guard abs(camera.pitch - pitch) > 0.5 else { return }
-          +                camera.pitch = pitch
-          +                map.setCamera(camera, animated: false)
+          +    mutating func targetDistance(speedMetersPerSecond: Double, timestamp: Date,
+          +                                 interval: TimeInterval, maneuverFraming: Double) -> Double {
+          +        if speedMetersPerSecond >= 0 {
+          +            let speedKmh = min(Self.maximumSpeedKmh, speedMetersPerSecond * 3.6)
+          +            if speedKmh < 5 {
+          +                if stoppedSince == nil { stoppedSince = timestamp }
+          +            } else {
+          +                stoppedSince = nil
+          +            }
+          +
+          +            let holdingZoom = stoppedSince.map { timestamp.timeIntervalSince($0) < 4 } ?? false
+          +            if let filteredSpeedKmh {
+          +                if !holdingZoom {
+          +                    let weight = 1 - exp(-min(2, interval) / 1.5)
+          +                    self.filteredSpeedKmh = filteredSpeedKmh + (speedKmh - filteredSpeedKmh) * weight
+          +                }
+          +            } else {
+          +                filteredSpeedKmh = speedKmh
           +            }
           +        }
           +
-                   func resetNorth(on map: MKMapView) {
-                       stopNavigationCamera()
-                       let camera = map.camera
-          @@ -1568,6 +1588,7 @@
-                       automaticReturn = nil
+          +        let speedKmh = filteredSpeedKmh ?? 0
+          +        // The 30 km/h and 60 km/h targets share the same slope from a standstill.
+          +        let citySpeedKmh = min(60, speedKmh)
+          +        let highwaySpeedKmh = max(0, speedKmh - 60)
+          +        let distanceBySpeed = Self.stoppedDistance + citySpeedKmh * (100.0 / 60) + highwaySpeedKmh * 4
+          +        let distanceByManeuver = Self.stoppedDistance + (Self.maneuverDistance - Self.stoppedDistance) * maneuverFraming
+          +        return max(distanceBySpeed, distanceByManeuver)
+          +    }
+          +
+          +    static func limitedDistance(from current: Double, toward target: Double, duration: TimeInterval) -> Double {
+          +        current + max(-20 * duration, min(45 * duration, target - current))
+          +    }
+          +}
+          +
+           private struct Satellite: UIViewRepresentable {
+               let location: CLLocation
+               private var origin: CLLocationCoordinate2D { location.coordinate }
+          @@ -1102,12 +1145,10 @@
+               let visiblePOICoordinate: CLLocationCoordinate2D?
+               let showsPerspective: Bool
            
-                       if touching {
-          +                initialBrowsingPitch = nil
-                           stopNavigationCamera()
-                           if moved && !manuallyExploring {
-                               following = false
-          @@ -1616,6 +1637,7 @@
+          -    private static let navigationDistance: CLLocationDistance = 200
+          -    private static let maximumNavigationDistance: CLLocationDistance = 300
+               private static let navigationPitch: CGFloat = 55
            
-                   func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
-                       guard !applyingNavigationPose else { return }
-          +            restoreInitialBrowsingPitchIfNeeded(on: mapView)
-                       if route != nil { updateNavigationMarker(on: mapView) }
-                       reportHeading(mapView.camera.heading)
-                       updateVisibility(mapView)
-          OVERLANE_PATCH_2
-          git apply /tmp/overlane-1-1-2.patch
-          cat > /tmp/overlane-1-1-3.patch <<'OVERLANE_PATCH_3'
-          diff --git a/project.yml b/project.yml
-          --- a/project.yml
-          +++ b/project.yml
-          @@ -11,6 +11,6 @@
-             base:
-               SWIFT_VERSION: "5.0"
-          -    MARKETING_VERSION: "1.0.10"
-          -    CURRENT_PROJECT_VERSION: "10"
-          +    MARKETING_VERSION: "1.1.0"
-          +    CURRENT_PROJECT_VERSION: "11"
+               private func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
+          -        MKMapCamera(lookingAtCenter: coordinate, fromDistance: Self.navigationDistance,
+          +        MKMapCamera(lookingAtCenter: coordinate, fromDistance: NavigationCameraZoom.stoppedDistance,
+                               pitch: showsPerspective ? Self.navigationPitch : 0, heading: heading)
+               }
            
-           targets:
-          OVERLANE_PATCH_3
-          git apply /tmp/overlane-1-1-3.patch
-          test "$(git hash-object Sources/Vou.swift)" = 835051fffd658f4bc9020f7e6fa118447e550d60
+          @@ -1152,8 +1193,7 @@
+                       let distance: CLLocationDistance
+                   }
+           
+          -        private var filteredSpeed: Double?
+          -        private var stoppedSince: Date?
+          +        private var navigationZoom = NavigationCameraZoom()
+                   private var lastNavigationFix: CLLocation?
+                   private var navigationHeading: CLLocationDirection?
+                   private var navigationPose: NavigationPose?
+          @@ -1493,10 +1533,19 @@
+           
+                       let interval = previous.map { position.timestamp.timeIntervalSince($0.timestamp) } ?? 0
+                       let duration = max(0.15, min(1, interval))
+          -            let currentDistance = navigationPose?.distance ?? Satellite.navigationDistance
+          -            let desiredDistance = desiredNavigationDistance(at: position, interval: interval)
+          -            let distanceChange = desiredDistance - currentDistance
+          -            let distance = currentDistance + max(-20 * duration, min(45 * duration, distanceChange))
+          +            let currentDistance = navigationPose?.distance ?? NavigationCameraZoom.stoppedDistance
+          +            let maneuverFraming: Double
+          +            if let guidance, let progress = guidance.cameraProgress,
+          +               abs(progress.timestamp.timeIntervalSince(position.timestamp)) <= 3 {
+          +                maneuverFraming = guidance.maneuverFraming
+          +            } else {
+          +                maneuverFraming = 0
+          +            }
+          +            let desiredDistance = navigationZoom.targetDistance(speedMetersPerSecond: position.speed,
+          +                                                                timestamp: position.timestamp, interval: interval,
+          +                                                                maneuverFraming: maneuverFraming)
+          +            let distance = NavigationCameraZoom.limitedDistance(from: currentDistance, toward: desiredDistance,
+          +                                                                duration: duration)
+                       let target = NavigationPose(point: point, heading: navigationNorthUp ? 0 : heading,
+                                                   distance: distance)
+                       navigationHeading = heading
+          @@ -1516,32 +1565,4 @@
+                       animateNavigationCamera(on: map, from: from, to: target, duration: duration)
+                   }
+           
+          -        private func desiredNavigationDistance(at position: CLLocation, interval: TimeInterval) -> CLLocationDistance {
+          -            if position.speed >= 0 {
+          -                let sample = min(80, position.speed * 3.6)
+          -                if sample < 5 {
+          -                    if stoppedSince == nil { stoppedSince = position.timestamp }
+          -                } else {
+          -                    stoppedSince = nil
+          -                }
+          -                let briefStop = stoppedSince.map { position.timestamp.timeIntervalSince($0) < 4 } ?? false
+          -                if let filteredSpeed {
+          -                    if !briefStop {
+          -                        let weight = 1 - exp(-min(2, interval) / 1.5)
+          -                        self.filteredSpeed = filteredSpeed + (sample - filteredSpeed) * weight
+          -                    }
+          -                } else {
+          -                    filteredSpeed = sample
+          -                }
+          -            }
+          -
+          -            let speed = filteredSpeed ?? 0
+          -            let distance = Satellite.navigationDistance + 30 * max(0, min(1, (speed - 40) / 20))
+          -                + 70 * max(0, min(1, (speed - 60) / 20))
+          -            guard let guidance, let progress = guidance.cameraProgress,
+          -                  abs(progress.timestamp.timeIntervalSince(position.timestamp)) <= 3 else { return distance }
+          -            return max(distance, Satellite.navigationDistance
+          -                       + (Satellite.maximumNavigationDistance - Satellite.navigationDistance) * guidance.maneuverFraming)
+          -        }
+          -
+                   private func animateNavigationCamera(on map: MKMapView, from: NavigationPose, to target: NavigationPose,
+          CAMERA_1
+          git apply /tmp/camera-1.patch
+          test "$(git hash-object Sources/Vou.swift)" = bbb0643b57f9ccf8ac8d59e144576632a1e7677a
+          sed -i '' 's/MARKETING_VERSION: "1.0.10"/MARKETING_VERSION: "1.1.0"/; s/CURRENT_PROJECT_VERSION: "10"/CURRENT_PROJECT_VERSION: "11"/' project.yml
           test "$(git hash-object project.yml)" = f606680c5878c7771389c670353543cabc57b9a5
-          command -v xcodegen >/dev/null || brew install xcodegen
-          sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER: com\.pedro\.MapApp/PRODUCT_BUNDLE_IDENTIFIER: app.topaz5224.elephant1433/' project.yml
-          xcodegen generate
-          xcode-project use-profiles
-      - name: Compilar e exportar IPA
+          printf 'import Foundation\n' > /tmp/verify-zoom.swift
+          sed -n '/^private struct NavigationCameraZoom {/,/^}/p' Sources/Vou.swift >> /tmp/verify-zoom.swift
+          cat >> /tmp/verify-zoom.swift <<'SWIFT_TEST'
+          func verifyZoom() {
+              func check(_ actual: Double, _ expected: Double, _ detail: String) {
+                  precondition(abs(actual - expected) < 0.001, "\(detail): \(actual) != \(expected)")
+              }
+              let t = Date(timeIntervalSince1970: 100)
+              for (speed, expected) in [(0.0, 200.0), (15, 225), (30, 250), (45, 275), (60, 300),
+                                        (80, 380), (90, 420), (100, 460), (110, 500), (140, 500)] {
+                  var camera = NavigationCameraZoom()
+                  check(camera.targetDistance(speedMetersPerSecond: speed / 3.6, timestamp: t,
+                                              interval: 0, maneuverFraming: 0), expected, "\(speed) km/h")
+              }
+              var camera = NavigationCameraZoom()
+              check(camera.targetDistance(speedMetersPerSecond: 0, timestamp: t, interval: 0, maneuverFraming: 0.5),
+                    250, "intermediate approach distance")
+              check(camera.targetDistance(speedMetersPerSecond: 0, timestamp: t, interval: 1, maneuverFraming: 1),
+                    300, "maneuver framing at a stop")
+              var highway = NavigationCameraZoom()
+              check(highway.targetDistance(speedMetersPerSecond: 110 / 3.6, timestamp: t,
+                                            interval: 0, maneuverFraming: 1), 500, "maneuver cannot decrease zoom")
+              check(highway.targetDistance(speedMetersPerSecond: -1, timestamp: t + 1,
+                                            interval: 1, maneuverFraming: 0), 500, "invalid speed retains the last reading")
+              for second in 2...5 {
+                  check(highway.targetDistance(speedMetersPerSecond: 0, timestamp: t + Double(second),
+                                                interval: 1, maneuverFraming: 0), 500, "brief stop holds the distance")
+              }
+              let distanceAtSix = highway.targetDistance(speedMetersPerSecond: 0, timestamp: t + 6,
+                                                         interval: 1, maneuverFraming: 0)
+              precondition((200..<500).contains(distanceAtSix))
+              for second in 7...30 {
+                  _ = highway.targetDistance(speedMetersPerSecond: 0, timestamp: t + Double(second),
+                                              interval: 1, maneuverFraming: 0)
+              }
+              check(highway.targetDistance(speedMetersPerSecond: 0, timestamp: t + 31,
+                                            interval: 1, maneuverFraming: 0), 200, "sustained stop")
+              check(NavigationCameraZoom.limitedDistance(from: 200, toward: 500, duration: 1),
+                    245, "opening limit")
+              check(NavigationCameraZoom.limitedDistance(from: 500, toward: 200, duration: 1),
+                    480, "closing limit")
+              check(NavigationCameraZoom.limitedDistance(from: 498, toward: 500, duration: 1),
+                    500, "no overshoot")
+              print("Validada a curva de zoom, a aproximação, a parada e os limites da transição.")
+          }
+          verifyZoom()
+          SWIFT_TEST
+          swift /tmp/verify-zoom.swift
+      - name: Compilar o app para o simulador
         script: |
           set -eu
-          xcode-project build-ipa --project MapApp.xcodeproj --scheme MapApp
-          shopt -s nullglob
-          ipas=(build/ios/ipa/*.ipa)
-          test "${#ipas[@]}" -eq 1
-          unzip -tq "${ipas[0]}"
-          unzip -Z1 "${ipas[0]}" | grep -E '^Payload/[^/]+[.]app/_CodeSignature/CodeResources$'
-          mkdir -p dist
-          cp "${ipas[0]}" dist/Overlane-1.1.0-build-11.ipa
-          python3 - <<'VERIFY_IPA'
-          import plistlib, re, zipfile
-          with zipfile.ZipFile("dist/Overlane-1.1.0-build-11.ipa") as archive:
-              names = archive.namelist()
-              name, = (name for name in names if re.fullmatch(r"Payload/[^/]+[.]app/Info[.]plist", name))
-              info = plistlib.loads(archive.read(name))
-              assert info["CFBundleIdentifier"] == "app.topaz5224.elephant1433"
-              assert info["CFBundleShortVersionString"] == "1.1.0"
-              assert info["CFBundleVersion"] == "11"
-              assert name.removesuffix("Info.plist") + "embedded.mobileprovision" in names
-              print("IPA verificado: Overlane 1.1.0 (build 11)")
-          VERIFY_IPA
-    artifacts:
-      - dist/Overlane-1.1.0-build-11.ipa
+          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate
+          xcodebuild build -scheme MapApp -destination "generic/platform=iOS Simulator" -derivedDataPath build -quiet ARCHS=arm64 ONLY_ACTIVE_ARCH=YES
