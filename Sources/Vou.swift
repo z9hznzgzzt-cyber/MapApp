@@ -1232,7 +1232,8 @@ private struct ManeuverCameraFraming {
 private enum NavigationMarkerFraming {
     static func targetY(top: CGFloat, bottom: CGFloat, controlsInset: CGFloat) -> CGFloat {
         let height = bottom - top
-        return max(top + height / 2, min(bottom - height * 0.25, bottom - controlsInset - 24))
+        let attributionHeight = bottom - controlsInset - 20
+        return max(top + height / 2, min(bottom - height * 0.20, attributionHeight))
     }
 
     static func correctedOffset(_ offset: Double, displacement: Double, cameraDistance: Double) -> Double {
