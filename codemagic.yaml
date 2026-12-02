@@ -1295,6 +1295,7 @@ workflows:
           +                map.setCenter(camera.centerCoordinate, animated: false)
                        }
                    }
+           
           ANCHOR_13
           git apply /tmp/overlane-anchor-13.patch
           test "$(git hash-object Sources/Vou.swift)" = f1ab99cd7531fead237634b57b5f93ba36d2819d
