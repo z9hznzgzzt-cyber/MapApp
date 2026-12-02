@@ -1229,6 +1229,19 @@ private struct ManeuverCameraFraming {
     }
 }
 
+private enum NavigationMarkerFraming {
+    static func targetY(top: CGFloat, bottom: CGFloat, controlsInset: CGFloat) -> CGFloat {
+        let height = bottom - top
+        return max(top + height / 2, min(bottom - height * 0.25, bottom - controlsInset - 24))
+    }
+
+    static func correctedOffset(_ offset: Double, displacement: Double, cameraDistance: Double) -> Double {
+        let step = cameraDistance * 0.16
+        let adjustment = min(step, max(-step, displacement))
+        return min(cameraDistance * 0.75, max(0, offset + adjustment))
+    }
+}
+
 private struct Satellite: UIViewRepresentable {
     let location: CLLocation
     private var origin: CLLocationCoordinate2D { location.coordinate }
@@ -1300,7 +1313,6 @@ private struct Satellite: UIViewRepresentable {
         private var transition: (from: NavigationPose, to: NavigationPose, start: CFTimeInterval, duration: TimeInterval)?
         private weak var navigationMap: MKMapView?
         private var navigationLink: CADisplayLink?
-        private static let maximumFramingOffsetFraction = 0.60
         private var navigationFramingOffset: Double?
         private var navigationFramingDistance: CLLocationDistance?
         private var navigationViewport: CGRect = .null
@@ -1392,7 +1404,6 @@ private struct Satellite: UIViewRepresentable {
             } else {
                 map.setCenter(camera.centerCoordinate, animated: false)
             }
-            if shouldCalibrate { calibrateNavigationFraming(around: pose, on: map) }
             navigationPose = pose
             if needsCameraUpdate { reportHeading(camera.heading, throttled: true) }
 
@@ -1409,25 +1420,14 @@ private struct Satellite: UIViewRepresentable {
                 positionNavigationMarker(at: dot, in: host.bounds)
                 return
             }
-            let offset = navigationFramingOffset ?? 0
-            guard viewport.contains(dot) else {
-                // Recover the framing using the same position as the marker.
-                navigationFramingOffset = offset * 0.6
-                map.setCenter(coordinate, animated: false)
-                positionNavigationMarker(at: map.convert(coordinate, toPointTo: host), in: host.bounds)
-                return
-            }
-
-            positionNavigationMarker(at: dot, in: host.bounds)
             let now = CACurrentMediaTime()
-            guard now - lastFramingSample >= 0.25 else { return }
-            lastFramingSample = now
-            let error = userScreenPoint(in: map).y - dot.y
-            if abs(error) > 18 {
-                let distance = camera.centerCoordinateDistance
-                let correction = max(-1.5, min(1.5, Double(error / viewport.height) * distance * 0.18))
-                navigationFramingOffset = max(0, min(distance * Self.maximumFramingOffsetFraction, offset + correction))
+            let targetY = userScreenPoint(in: map).y
+            let outsideViewport = !viewport.contains(dot)
+            if shouldCalibrate || outsideViewport || (abs(targetY - dot.y) > 8 && now - lastFramingSample >= 0.25) {
+                lastFramingSample = now
+                correctNavigationFraming(around: pose, on: map, passes: shouldCalibrate || outsideViewport ? 3 : 1)
             }
+            positionNavigationMarker(at: map.convert(coordinate, toPointTo: host), in: host.bounds)
         }
 
         @objc private func animateNavigationCamera(_ link: CADisplayLink) {
@@ -1473,21 +1473,31 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
-            guard route != nil, following, !touchingMap, !applyingNavigationPose,
-                  !mapView.bounds.isEmpty, needsNavigationFraming(in: mapView) else { return }
-            if let navigationPose {
-                showNavigationPose(navigationPose, on: mapView)
-            } else {
+            guard route != nil, following, !touchingMap, !applyingNavigationPose, !mapView.bounds.isEmpty else { return }
+            guard let pose = navigationPose else {
                 updateNavigationCamera(on: mapView)
+                return
+            }
+            guard pose.roundaboutWeight == 0 else { return }
+
+            let markerY = mapView.convert(pose.point.coordinate, toPointTo: mapView).y
+            let canCorrect = transition == nil && CACurrentMediaTime() - lastFramingSample >= 0.25
+                && abs(userScreenPoint(in: mapView).y - markerY) > 8
+            if needsNavigationFraming(in: mapView) || canCorrect {
+                showNavigationPose(pose, on: mapView)
             }
         }
 
         private func userScreenPoint(in map: MKMapView) -> CGPoint {
-            let inset = route == nil ? map.layoutMargins.bottom : navigationControlsInset
-            let lowerLimit = map.bounds.maxY - inset - (route == nil ? 12 : 24)
-            let fraction: CGFloat = route == nil ? 0.8 : 0.75
-            let y = max(map.bounds.midY, min(map.bounds.minY + map.bounds.height * fraction, lowerLimit))
-            return CGPoint(x: map.bounds.midX, y: y)
+            let bounds = map.bounds
+            let y: CGFloat
+            if route == nil {
+                y = max(bounds.midY, min(bounds.minY + bounds.height * 0.8, bounds.maxY - map.layoutMargins.bottom - 12))
+            } else {
+                y = NavigationMarkerFraming.targetY(top: bounds.minY, bottom: bounds.maxY,
+                                                    controlsInset: navigationControlsInset)
+            }
+            return CGPoint(x: bounds.midX, y: y)
         }
 
         private func needsNavigationFraming(in map: MKMapView) -> Bool {
@@ -1507,27 +1517,31 @@ private struct Satellite: UIViewRepresentable {
             return projected <= maximum ? projected : nil
         }
 
-        private func calibrateNavigationFraming(around pose: NavigationPose, on map: MKMapView) {
-            let maximum = pose.distance * Self.maximumFramingOffsetFraction
-            guard var offset = projectedFramingOffset(on: map, maximum: maximum) else { return }
-
+        private func correctNavigationFraming(around pose: NavigationPose, on map: MKMapView, passes: Int) {
+            let anchor = userScreenPoint(in: map)
             let coordinate = pose.point.coordinate
-            let targetY = userScreenPoint(in: map).y
-            let camera = map.camera
-            for _ in 0..<3 {
-                navigationFramingOffset = offset
-                setFramedCenter(of: camera, at: coordinate, offset: offset)
-                map.setCenter(camera.centerCoordinate, animated: false)
-                let y = map.convert(coordinate, toPointTo: map).y
-                let error = targetY - y
-                guard abs(error) > 3 else { return }
+            for _ in 0..<passes {
+                let projected = map.convert(coordinate, toPointTo: map)
+                guard abs(anchor.y - projected.y) > 4 else { return }
+                let ground = map.convert(anchor, toCoordinateFrom: map)
+                guard CLLocationCoordinate2DIsValid(ground) else { return }
 
-                let centerY = map.convert(map.camera.centerCoordinate, toPointTo: map).y
-                let deltaY = y - centerY
-                guard offset > 0, deltaY > 1 else { return }
-                let next = min(maximum, max(0, offset + Double(error / deltaY) * offset))
-                guard abs(next - offset) > 0.5 else { return }
-                offset = next
+                let camera = map.camera
+                let distance = camera.centerCoordinateDistance
+                guard distance.isFinite, distance > 0 else { return }
+                // Move the camera on its forward axis by the measured ground error at the marker.
+                let displacement = ManeuverCameraFraming.local(
+                    Self.groundVector(from: MKMapPoint(ground), to: pose.point), heading: camera.heading
+                ).y
+                guard displacement.isFinite else { return }
+
+                let offset = navigationFramingOffset ?? 0
+                let next = NavigationMarkerFraming.correctedOffset(offset, displacement: displacement, cameraDistance: distance)
+                guard abs(next - offset) >= 0.4 else { return }
+                navigationFramingOffset = next
+                navigationFramingDistance = distance
+                setFramedCenter(of: camera, at: coordinate, offset: next)
+                map.setCenter(camera.centerCoordinate, animated: false)
             }
         }
 
