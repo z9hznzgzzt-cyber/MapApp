@@ -22,23 +22,43 @@ final class SearchUITests: XCTestCase {
         if keyboardTip.waitForExistence(timeout: 6) { keyboardTip.tap() }
         let letter = keyboard.keys.matching(NSPredicate(format: "label IN %@", ["A", "a"])).firstMatch
         XCTAssertTrue(letter.waitForExistence(timeout: 15))
-        capture("busca-teclado-aberto")
         XCTAssertTrue(close.isHittable)
         XCTAssertTrue(app.staticTexts["Recentes"].exists)
-        XCTAssertTrue(app.staticTexts["Café da Praça"].exists)
-        XCTAssertLessThanOrEqual(list.frame.maxY, keyboard.frame.minY + 2)
-        let openHeight = list.frame.height
+        let firstRow = app.staticTexts["Café da Praça"].firstMatch
+        XCTAssertTrue(firstRow.isHittable)
+        XCTAssertLessThan(firstRow.frame.maxY, keyboard.frame.minY)
+        let firstRowY = firstRow.frame.minY
+        capture("busca-teclado-aberto")
 
-        field.typeText("\n")
+        // SwiftUI's collection frame includes the area occluded by the keyboard.
+        // Start the gesture at a point that is visible in the list.
+        let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+        let x = app.frame.width / 2
+        let visibleBottom = keyboard.frame.minY - app.frame.minY - 55
+        let visibleTop = field.frame.maxY - app.frame.minY + 24
+        origin.withOffset(CGVector(dx: x, dy: visibleBottom))
+            .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: x, dy: visibleTop)))
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertTrue(!firstRow.isHittable || firstRow.frame.minY < firstRowY - 10)
+
+        let submit = keyboard.buttons.matching(
+            NSPredicate(format: "label IN %@", ["Search", "search", "Buscar", "buscar"])
+        ).firstMatch
+        if submit.exists { submit.tap() } else { field.typeText("\n") }
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 15), .completed)
-        capture("busca-teclado-recolhido")
         XCTAssertTrue(field.isHittable)
         XCTAssertTrue(close.isHittable)
-        let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            list.frame.height > openHeight
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 5), .completed)
+        for _ in 0..<3 {
+            if app.staticTexts["Café · Centro · Fortaleza"].isHittable { break }
+            list.swipeDown()
+        }
+        let containsMoreVisibleRows = (2...8).contains { index in
+            let row = app.staticTexts["Destino \(index)"]
+            return row.isHittable && row.frame.midY > visibleBottom + app.frame.minY
+        }
+        XCTAssertTrue(containsMoreVisibleRows)
+        capture("busca-teclado-recolhido")
 
         XCTAssertTrue(app.staticTexts["Café · Centro · Fortaleza"].exists)
         XCTAssertTrue(app.staticTexts["Café · Centro · Sobral"].exists)
