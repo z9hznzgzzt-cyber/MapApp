@@ -12,7 +12,7 @@ struct VouApp: App {
 
     var body: some Scene {
         WindowGroup {
-            Home()
+            FirstLaunch()
                 .onAppear { UIApplication.shared.isIdleTimerDisabled = phase == .active }
                 .onChange(of: phase) { phase in
                     UIApplication.shared.isIdleTimerDisabled = phase == .active

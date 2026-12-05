@@ -1,0 +1,22 @@
+{
+  "images": [
+    {
+      "filename": "Overlane-WelcomeIcon.png",
+      "idiom": "universal"
+    },
+    {
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ],
+      "filename": "Overlane-WelcomeIcon-Dark.png",
+      "idiom": "universal"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}
