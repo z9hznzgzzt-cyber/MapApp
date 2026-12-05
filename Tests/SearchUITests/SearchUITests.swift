@@ -18,6 +18,10 @@ final class SearchUITests: XCTestCase {
         let close = app.buttons["Fechar busca"]
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         XCTAssertTrue(keyboard.waitForExistence(timeout: 15))
+        let keyboardTip = app.buttons.matching(NSPredicate(format: "label IN %@", ["Continue", "Continuar"])).firstMatch
+        if keyboardTip.waitForExistence(timeout: 6) { keyboardTip.tap() }
+        let letter = keyboard.keys.matching(NSPredicate(format: "label IN %@", ["A", "a"])).firstMatch
+        XCTAssertTrue(letter.waitForExistence(timeout: 15))
         capture("busca-teclado-aberto")
         XCTAssertTrue(close.isHittable)
         XCTAssertTrue(app.staticTexts["Recentes"].exists)

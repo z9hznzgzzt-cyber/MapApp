@@ -112,7 +112,10 @@ struct MapSearchPanel: View {
             await Task.yield()
             if !Task.isCancelled { editing = true }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
+        .onReceive(Publishers.Merge(
+            NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification),
+            NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)
+        )) { notification in
             let frame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
             keyboardFrame = frame
         }
