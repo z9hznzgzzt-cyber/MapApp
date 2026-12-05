@@ -69,4 +69,8 @@ jobs:
         if: always()
         with:
           name: busca-simulador
-          path: dist/
+          path: |
+            dist/search-captures/*.png
+            dist/search-captures/*.jpg
+            dist/search-captures/*.txt
+            dist/search-captures/manifest.json

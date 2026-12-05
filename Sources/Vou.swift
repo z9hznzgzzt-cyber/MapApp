@@ -259,7 +259,7 @@ struct Explorer: View {
                             }
                         }
                     } else if panelExpanded {
-                        expandedSearch(height: bounds.size.height)
+                        expandedSearch(in: bounds.frame(in: .global))
                             .environment(\.colorScheme, searchColorScheme)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     } else {
@@ -451,7 +451,7 @@ struct Explorer: View {
         (try? JSONDecoder().decode([String].self, from: recentQueriesData)) ?? []
     }
 
-    private func expandedSearch(height: CGFloat) -> some View {
+    private func expandedSearch(in container: CGRect) -> some View {
         let destinations = recent
         return MapSearchPanel(
             query: Binding(get: { query }, set: { value in
@@ -459,7 +459,7 @@ struct Explorer: View {
                 query = value
                 lookup()
             }),
-            height: height,
+            container: container,
             recent: destinations,
             previousQueries: recentQueries,
             resumable: destinations.first { $0.id == activeDestination },
