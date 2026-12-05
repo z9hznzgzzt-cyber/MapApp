@@ -47,7 +47,7 @@ enum RecentPeriod: String, CaseIterable, Identifiable {
 
 struct MapSearchPanel: View {
     @Binding var query: String
-    let height: CGFloat
+    let container: CGRect
     let recent: [Destination]
     let previousQueries: [String]
     let resumable: Destination?
@@ -69,6 +69,7 @@ struct MapSearchPanel: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @State private var exampleIndex = 0
+    @State private var keyboardFrame: CGRect?
 
     private var isDark: Bool { colorScheme == .dark }
     private var surfaceColor: Color { isDark ? .black : .white }
@@ -86,24 +87,37 @@ struct MapSearchPanel: View {
         return rotatesExamples ? suggestions[exampleIndex % suggestions.count] : SearchCopy.text("Buscar no mapa")
     }
 
+    private var keyboardOverlap: CGFloat {
+        guard let keyboardFrame, keyboardFrame.intersects(container) else { return 0 }
+        return max(0, container.maxY - keyboardFrame.minY)
+    }
+
     var body: some View {
         let shape = SearchPanelShape()
+        let availableHeight = max(0, container.height - keyboardOverlap)
+        let fillsAvailableHeight = keyboardOverlap > 0 || verticalSizeClass == .compact
         VStack(spacing: 0) {
             header
             resultsList
         }
-        .frame(height: editing || verticalSizeClass == .compact ? height : height * 0.82)
+        .frame(height: fillsAvailableHeight ? availableHeight : availableHeight * 0.82)
         .frame(maxWidth: 640)
         .background {
             shape.fill(surfaceColor.opacity(reduceTransparency ? 1 : (isDark ? 0.48 : 0.68)))
                 .mapGlass(shape)
                 .ignoresSafeArea(.container, edges: .bottom)
         }
+        .padding(.bottom, keyboardOverlap)
         .task {
             await Task.yield()
             if !Task.isCancelled { editing = true }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
+            let frame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            keyboardFrame = frame
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            keyboardFrame = nil
             editing = false
         }
         .task(id: rotatesExamples) {
@@ -118,15 +132,16 @@ struct MapSearchPanel: View {
             }
         }
         .tint(Color.primary)
-        .accessibilityIdentifier("map-search-panel")
     }
 
     private var header: some View {
         VStack(spacing: 8) {
-            Capsule()
-                .fill(Color.primary.opacity(0.36))
-                .frame(width: 36, height: 4)
-                .accessibilityHidden(true)
+            if verticalSizeClass != .compact {
+                Capsule()
+                    .fill(Color.primary.opacity(0.36))
+                    .frame(width: 36, height: 4)
+                    .accessibilityHidden(true)
+            }
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").accessibilityHidden(true)
