@@ -41,10 +41,9 @@ final class SearchUITests: XCTestCase {
         XCTAssertTrue(keyboard.exists)
         XCTAssertTrue(!firstRow.isHittable || firstRow.frame.minY < firstRowY - 10)
 
-        let submit = keyboard.buttons.matching(
-            NSPredicate(format: "label IN %@", ["Search", "search", "Buscar", "buscar"])
-        ).firstMatch
-        if submit.exists { submit.tap() } else { field.typeText("\n") }
+        let dismissKeyboard = app.buttons["dismiss-search-keyboard"]
+        XCTAssertTrue(dismissKeyboard.isHittable)
+        dismissKeyboard.tap()
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 15), .completed)
         XCTAssertTrue(field.isHittable)
