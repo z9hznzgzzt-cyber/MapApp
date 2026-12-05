@@ -71,6 +71,7 @@ struct MapSearchPanel: View {
     @State private var exampleIndex = 0
     @State private var keyboardFrame: CGRect?
 
+    private var compactForKeyboard: Bool { editing || keyboardOverlap > 0 }
     private var isDark: Bool { colorScheme == .dark }
     private var surfaceColor: Color { isDark ? .black : .white }
     private var isEmpty: Bool { query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -139,7 +140,7 @@ struct MapSearchPanel: View {
 
     private var header: some View {
         VStack(spacing: 8) {
-            if verticalSizeClass != .compact {
+            if verticalSizeClass != .compact && !compactForKeyboard {
                 Capsule()
                     .fill(Color.primary.opacity(0.36))
                     .frame(width: 36, height: 4)
@@ -147,7 +148,9 @@ struct MapSearchPanel: View {
             }
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(Color.primary)
+                        .accessibilityHidden(true)
                     TextField(
                         SearchCopy.text("Buscar no mapa"),
                         text: $query,
@@ -185,8 +188,7 @@ struct MapSearchPanel: View {
                 .padding(.leading, 14)
                 .padding(.trailing, query.isEmpty && !editing ? 14 : 2)
                 .frame(minHeight: 47)
-                .background(surfaceColor.opacity(0.42), in: Capsule())
-                .mapGlass(Capsule(), interactive: true)
+                .background { controlSurface(Capsule()) }
 
                 Button {
                     editing = false
@@ -195,8 +197,8 @@ struct MapSearchPanel: View {
                     Image(systemName: "xmark")
                         .font(.callout.weight(.semibold))
                         .frame(width: 44, height: 44)
-                        .background(surfaceColor.opacity(0.42), in: Circle())
-                        .mapGlass(Circle(), interactive: true)
+                        .foregroundStyle(Color.primary)
+                        .background { controlSurface(Circle()) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(SearchCopy.text("Fechar busca"))
@@ -207,8 +209,19 @@ struct MapSearchPanel: View {
         .padding(.horizontal, 15)
     }
 
+    @ViewBuilder
+    private func controlSurface<S: Shape>(_ shape: S) -> some View {
+        if compactForKeyboard || reduceTransparency {
+            shape.fill(surfaceColor.opacity(reduceTransparency ? 1 : (isDark ? 0.68 : 0.88)))
+        } else {
+            shape.fill(surfaceColor.opacity(0.42))
+                .mapGlass(shape, interactive: true)
+        }
+    }
+
+    @ViewBuilder
     private var resultsList: some View {
-        List {
+        let list = List {
             if isEmpty {
                 recentSections
             } else if isBusy {
@@ -237,6 +250,14 @@ struct MapSearchPanel: View {
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier("map-search-list")
+
+        if #available(iOS 17.0, *) {
+            list
+                .contentMargins(.top, compactForKeyboard ? 4 : 12, for: .scrollContent)
+                .listSectionSpacing(compactForKeyboard ? 8 : 17)
+        } else {
+            list
+        }
     }
 
     @ViewBuilder
@@ -271,10 +292,6 @@ struct MapSearchPanel: View {
             } header: {
                 recentHeading
             }
-        } else {
-            recentHeading
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
         }
 
         let groups = recentGroups(calendar: calendar)
@@ -285,7 +302,12 @@ struct MapSearchPanel: View {
                         recentRow(entry)
                     }
                 } header: {
-                    sectionTitle(period.rawValue)
+                    VStack(alignment: .leading, spacing: compactForKeyboard ? 4 : 8) {
+                        if period == RecentPeriod.allCases.first(where: { groups[$0] != nil }) {
+                            recentHeading
+                        }
+                        sectionTitle(period.rawValue)
+                    }
                 }
             }
         }
@@ -333,11 +355,13 @@ struct MapSearchPanel: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.vertical, 5)
+            .padding(.vertical, compactForKeyboard ? 2 : 5)
             .frame(maxWidth: .infinity, minHeight: 55, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: compactForKeyboard ? 0 : 4, leading: 16,
+                                 bottom: compactForKeyboard ? 0 : 4, trailing: 16))
         .accessibilityIdentifier("recent-destination")
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) { onDelete(entry) } label: {

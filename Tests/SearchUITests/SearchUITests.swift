@@ -27,6 +27,11 @@ final class SearchUITests: XCTestCase {
         let firstRow = app.staticTexts["Café da Praça"].firstMatch
         XCTAssertTrue(firstRow.isHittable)
         XCTAssertLessThan(firstRow.frame.maxY, keyboard.frame.minY)
+        for title in ["Café · Centro · Fortaleza", "Café · Centro · Sobral", "Destino 2"] {
+            let row = app.staticTexts[title]
+            XCTAssertTrue(row.isHittable, title)
+            XCTAssertLessThan(row.frame.maxY, keyboard.frame.minY, title)
+        }
         let firstRowY = firstRow.frame.minY
         capture("busca-teclado-aberto")
 
