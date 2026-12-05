@@ -30,5 +30,6 @@ entries = [
     destination(20, "Fora do limite"),
 ]
 preferences = Path(sys.argv[1]) / "Library/Preferences/com.pedro.MapApp.plist"
+preferences.parent.mkdir(parents=True, exist_ok=True)
 preferences.write_bytes(plistlib.dumps({"recentDestinations.v1": json.dumps(entries).encode()}))
 

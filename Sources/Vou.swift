@@ -114,6 +114,7 @@ struct Explorer: View {
     @AppStorage("recentDestinations.v1") private var recentData = Data()
     @AppStorage("recentSearchQueries.v1") private var recentQueriesData = Data()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var searchColorScheme
     @State private var waitingForSearch = false
     private var recent: [Destination] {
         (try? JSONDecoder().decode([Destination].self, from: recentData)) ?? []
@@ -259,6 +260,7 @@ struct Explorer: View {
                         }
                     } else if panelExpanded {
                         expandedSearch(height: bounds.size.height)
+                            .environment(\.colorScheme, searchColorScheme)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     } else {
                         HStack(alignment: .bottom, spacing: 8) {

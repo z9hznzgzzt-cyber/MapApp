@@ -51,7 +51,7 @@ workflows:
           xcodebuild build-for-testing -project MapApp.xcodeproj -scheme MapApp -destination "$destination" -derivedDataPath "$CM_BUILD_DIR/DerivedData" CODE_SIGNING_ALLOWED=NO
           xcrun simctl install "$device" "$CM_BUILD_DIR/DerivedData/Build/Products/Debug-iphonesimulator/MapApp.app"
           xcrun simctl privacy "$device" grant location com.pedro.MapApp
-          xcrun simctl location "$device" set -- -3.7319,-38.5267
+          xcrun simctl location "$device" set "-3.7319,-38.5267"
           container=$(xcrun simctl get_app_container "$device" com.pedro.MapApp data)
           python3 Tests/SearchUITests/seed_history.py "$container"
           status=0
