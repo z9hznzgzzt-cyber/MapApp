@@ -112,6 +112,8 @@ struct Explorer: View {
     @StateObject private var voice = NavigationVoice()
     @StateObject private var network = Connection()
     @AppStorage("recentDestinations.v1") private var recentData = Data()
+    @AppStorage("recentSearchQueries.v1") private var recentQueriesData = Data()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var waitingForSearch = false
     private var recent: [Destination] {
         (try? JSONDecoder().decode([Destination].self, from: recentData)) ?? []
@@ -144,14 +146,13 @@ struct Explorer: View {
     @AppStorage("mapShowsPerspective") private var showsPerspective = true
     @State private var pinTitle: String?
     @State private var pinDetails: String?
-    @State private var pinAddress: String?
+    @State private var pinPlacemark: CLPlacemark?
     @State private var selectedHistoryID: String?
     private var selectedHistory: Destination? {
         guard let selectedHistoryID else { return nil }
         return recent.first { $0.id == selectedHistoryID }
     }
     @State private var panelExpanded = false
-    @FocusState private var editing: Bool
 
     var body: some View {
         GeometryReader { bounds in
@@ -256,13 +257,15 @@ struct Explorer: View {
                                 ScrollView { placeCard(place) }
                             }
                         }
+                    } else if panelExpanded {
+                        expandedSearch(height: bounds.size.height)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     } else {
                         HStack(alignment: .bottom, spacing: 8) {
-                            searchPanel(height: bounds.size.height)
+                            searchButton
                             VStack(spacing: 8) {
                                 mapViewControls
                                 Button {
-                                    editing = false
                                     showsSettings = true
                                 } label: {
                                     mapControlLabel {
@@ -279,6 +282,7 @@ struct Explorer: View {
                     Color.clear.preference(key: BottomPanelHeight.self, value: geometry.size.height)
                 })
                 .onPreferenceChange(BottomPanelHeight.self) { bottomPanelHeight = $0 }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: panelExpanded)
                 .environment(\.colorScheme, .dark)
                 .tint(.white)
                 .zIndex(1)
@@ -379,7 +383,6 @@ struct Explorer: View {
                     )
                     .frame(maxWidth: .infinity).accessibilityHidden(true)
                 Button {
-                    editing = false
                     panelExpanded = false
                     query = ""
                     lookup()
@@ -427,191 +430,85 @@ struct Explorer: View {
         .tint(.green)
     }
 
-    private func searchPanel(height: CGFloat) -> some View {
-        let destinations = recent
-        let resumableDestination = route == nil && query.isEmpty && place == nil
-            ? destinations.first(where: { $0.id == activeDestination }) : nil
-        return VStack(alignment: .leading, spacing: 8) {
-            searchControls
-            if panelExpanded || place != nil || busy || !message.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    if query.isEmpty, panelExpanded, verticalSizeClass == .compact {
-                        compactHistory(
-                            resume: resumableDestination,
-                            destinations: destinations,
-                            height: height
-                        )
-                    } else if let entry = resumableDestination {
-                        Divider().padding(.bottom, 2)
-                        resumeTripRow(entry)
-                    }
-                    if busy { ProgressView() }
-                    if !message.isEmpty { Text(message).font(.footnote) }
-                    if panelExpanded && !query.isEmpty && !results.isEmpty {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 12) {
-                                ForEach(results, id: \.self) { item in
-                                    Button {
-                                        generation += 1
-                                        search?.cancel()
-                                        waitingForSearch = false
-                                        panelExpanded = false
-                                        place = item
-                                        focusMap(.place(item.placemark.coordinate))
-                                        results = []
-                                        editing = false
-                                    } label: {
-                                        SearchResultRow(item: item, origin: fix)
-                                            .frame(minHeight: 44)
-                                            .contentShape(Rectangle())
-                                    }.buttonStyle(.plain).accessibilityIdentifier("search-result")
-                                }
-                            }
-                        }.frame(maxHeight: max(verticalSizeClass == .compact ? 44 : 80, height * 0.36))
-                    }
-                    if query.isEmpty && panelExpanded && verticalSizeClass != .compact {
-                        Text("Histórico").font(.headline)
-                        if destinations.isEmpty {
-                            Text("Nenhum destino no histórico.").foregroundStyle(.secondary)
-                        } else {
-                            List {
-                                ForEach(destinations) { entry in historyRow(entry) }
-                            }
-                            .listStyle(.plain)
-                            .scrollContentBackground(.hidden)
-                            .frame(height: min(CGFloat(destinations.count) * 66, max(80, height * 0.36)))
-                        }
-                    }
-                }.padding(.horizontal, 14).padding(.bottom, 10)
-            }
-        }
-        .padding(.horizontal, 6)
-        .mapGlass(RoundedRectangle(cornerRadius: 30), interactive: true)
-        .onChange(of: editing) { focused in
-            if focused && place == nil && route == nil { panelExpanded = true }
-        }
-    }
-
-    private func resumeTripRow(_ entry: Destination) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Retomar viagem").font(.headline)
-                .accessibilityAddTraits(.isHeader)
-            HStack(spacing: 12) {
-                Text(entry.name)
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                goButton {
-                    cancelRouteRequest()
-                    clearPinAddress()
-                    let destination = entry.item
-                    selectedHistoryID = entry.id
-                    place = destination
-                    focusMap(.place(destination.placemark.coordinate))
-                    panelExpanded = false
-                    editing = false
-                    restore(destination)
-                    if route == nil && network.online == true { navigate(to: destination) }
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel("Retomar viagem para " + entry.name)
-            }
-        }
-    }
-
-    private func compactHistory(resume: Destination?, destinations: [Destination], height: CGFloat) -> some View {
-        List {
-            if let resume {
-                VStack(alignment: .leading, spacing: 8) {
-                    Divider()
-                    resumeTripRow(resume)
-                }
-                .listRowBackground(Color.clear)
-            }
-            Text("Histórico").font(.headline).listRowBackground(Color.clear)
-            if destinations.isEmpty {
-                Text("Nenhum destino no histórico.")
-                    .foregroundStyle(.secondary)
-                    .listRowBackground(Color.clear)
-            } else {
-                ForEach(destinations) { entry in historyRow(entry) }
-            }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .frame(height: max(44, min(height * 0.64, height - mapControlSize - 26)))
-    }
-
-    private func historyRow(_ entry: Destination) -> some View {
+    private var searchButton: some View {
         Button {
-            panelExpanded = false
-            open(entry)
+            panelExpanded = true
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(entry.name)
-                let address = entry.details?.address ?? entry.point.coordinate.displayCoordinates
-                let summary = [entry.details?.categoryName, address].compactMap { $0 }
-                Text(summary.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
-        }.buttonStyle(.plain)
-        .accessibilityIdentifier("recent-destination")
-        .swipeActions(edge: .trailing) {
-            Button(role: .destructive) {
-                removeFromHistory(entry)
-            } label: {
-                Label("Apagar", systemImage: "trash")
-            }
+            Label(SearchCopy.text("Buscar no mapa"), systemImage: "magnifyingglass")
+                .font(.title3)
+                .frame(maxWidth: .infinity, minHeight: mapControlSize, alignment: .leading)
+                .padding(.horizontal, 16)
+                .contentShape(Capsule())
+                .mapGlass(Capsule(), interactive: true)
         }
-        .listRowBackground(Color.clear)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("open-map-search")
     }
 
-    private var searchControls: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                TextField("Buscar no mapa", text: Binding(get: { query }, set: {
-                    guard place == nil, route == nil, query != $0 else { return }
-                    query = $0
-                    lookup()
-                }), prompt: Text("Buscar no mapa").foregroundColor(.white.opacity(0.95)))
-                .foregroundStyle(.white).focused($editing).submitLabel(.search).onSubmit { editing = false }
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                        lookup()
-                        editing = true
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
-                    }.accessibilityLabel("Limpar pesquisa")
-                }
+    private var recentQueries: [String] {
+        (try? JSONDecoder().decode([String].self, from: recentQueriesData)) ?? []
+    }
+
+    private func expandedSearch(height: CGFloat) -> some View {
+        let destinations = recent
+        return MapSearchPanel(
+            query: Binding(get: { query }, set: { value in
+                guard value != query else { return }
+                query = value
+                lookup()
+            }),
+            height: height,
+            recent: destinations,
+            previousQueries: recentQueries,
+            resumable: destinations.first { $0.id == activeDestination },
+            results: results,
+            origin: fix,
+            isBusy: busy,
+            message: message,
+            onClose: {
+                panelExpanded = false
+                query = ""
+                lookup()
+            },
+            onResume: resumeRecentTrip,
+            onRecent: { entry in
+                panelExpanded = false
+                open(entry)
+            },
+            onResult: selectSearchResult,
+            onDelete: removeFromHistory
+        )
+    }
+
+    private func resumeRecentTrip(_ entry: Destination) {
+        cancelRouteRequest()
+        clearPinAddress()
+        let destination = entry.item
+        selectedHistoryID = entry.id
+        place = destination
+        focusMap(.place(destination.placemark.coordinate))
+        panelExpanded = false
+        restore(destination)
+        if route == nil && network.online == true { navigate(to: destination) }
+    }
+
+    private func selectSearchResult(_ item: MKMapItem) {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty {
+            let remaining = recentQueries.filter {
+                $0.compare(term, options: [.caseInsensitive, .diacriticInsensitive]) != .orderedSame
             }
-            .padding(.leading, 16)
-            .padding(.trailing, query.isEmpty ? 16 : 4)
-            .frame(minHeight: 44)
-            .background {
-                if panelExpanded {
-                    let shape = Capsule()
-                    shape.fill(.black.opacity(reduceTransparency ? 0.8 : 0.28))
-                        .overlay { shape.strokeBorder(.white.opacity(0.28), lineWidth: 1) }
-                }
-            }
-            if panelExpanded {
-                Button {
-                    editing = false
-                    panelExpanded = false
-                    query = ""
-                    lookup()
-                } label: {
-                    Image(systemName: "chevron.down").frame(width: 44, height: 44)
-                }.accessibilityLabel("Fechar busca")
+            if let data = try? JSONEncoder().encode(Array(([term] + remaining).prefix(3))) {
+                recentQueriesData = data
             }
         }
-        .font(.title3)
-        .frame(minHeight: mapControlSize)
-        .padding(.leading, panelExpanded ? 8 : 0)
+        generation += 1
+        search?.cancel()
+        waitingForSearch = false
+        panelExpanded = false
+        place = item
+        focusMap(.place(item.placemark.coordinate))
+        results = []
     }
 
     private func tripFooter(_ trip: TripRoute, _ guide: Guidance) -> some View {
@@ -666,7 +563,6 @@ struct Explorer: View {
         search?.cancel()
         cancelRouteRequest()
         waitingForSearch = false
-        editing = false
         query = ""
         results = []
         clearPinAddress()
@@ -691,12 +587,14 @@ struct Explorer: View {
                 guard ticket == generation, place === pin else { return }
                 geocoder = nil
                 let mark = marks?.first
-                pinAddress = mark?.historyAddress
-                if let pinAddress {
+                pinPlacemark = mark
+                let pinAddress = mark?.historyAddress
+                if let mark, pinAddress != nil {
                     let entry = Destination(pin, name: "")
                     if var saved = recent.first(where: { $0.id == entry.id && $0.details?.address == nil }) {
-                        saved.details = Destination.Details(address: pinAddress, categoryName: "Pino no mapa",
-                                                            categoryIcon: "mappin.circle", pointOfInterestCategory: nil)
+                        var details = Destination.Details(categoryName: "Pino no mapa", categoryIcon: "mappin.circle")
+                        details.captureAddress(from: mark)
+                        saved.details = details
                         updateHistoryDetails(saved)
                     }
                 }
@@ -721,7 +619,7 @@ struct Explorer: View {
         geocoder = nil
         pinTitle = nil
         pinDetails = nil
-        pinAddress = nil
+        pinPlacemark = nil
         selectedHistoryID = nil
     }
 
@@ -763,7 +661,8 @@ struct Explorer: View {
                 results = response?.mapItems ?? []
                 if results.isEmpty {
                     message = error == nil || (error as? MKError)?.code == .placemarkNotFound
-                        ? "Nenhum lugar encontrado." : "Falha na busca. Verifique a conexão e tente novamente."
+                        ? SearchCopy.text("Nenhum lugar encontrado.")
+                        : SearchCopy.text("Falha na busca. Verifique a conexão e tente novamente.")
                 }
             }
         }
@@ -772,7 +671,7 @@ struct Explorer: View {
     private func pauseSearch() {
         busy = false
         waitingForSearch = true
-        message = "Impossível buscar endereços sem internet"
+        message = SearchCopy.text("Impossível buscar endereços sem internet")
     }
 
     private func open(_ entry: Destination) {
@@ -783,12 +682,16 @@ struct Explorer: View {
         query = ""
         results = []
         waitingForSearch = false
-        editing = false
         let item = entry.item
         selectedHistoryID = entry.id
         place = item
         focusMap(.place(entry.point.coordinate))
         navigate(to: item)
+    }
+
+    private func saveRecent(_ entry: Destination) {
+        let history = [entry] + recent.filter { $0.id != entry.id }
+        if let data = try? JSONEncoder().encode(history) { recentData = data }
     }
 
     private func updateHistoryDetails(_ entry: Destination) {
@@ -799,7 +702,7 @@ struct Explorer: View {
     }
 
     private func recoverDetails(for entry: Destination) async {
-        if entry.details?.address != nil && entry.details?.categoryName != nil { return }
+        if entry.details?.address != nil, entry.details?.categoryName != nil, entry.details?.city != nil { return }
         let ticket = generation
         let point = entry.point.coordinate
         let location = CLLocation(latitude: point.latitude, longitude: point.longitude)
@@ -821,7 +724,7 @@ struct Explorer: View {
                     .min { $0.1 < $1.1 }?.0
                 if let match, match.pointOfInterestCategory != nil || match.placemark.historyAddress != nil {
                     let matchedDetails = Destination.Details(item: match)
-                    details.address = matchedDetails.address ?? details.address
+                    details.captureAddress(from: match.placemark)
                     details.categoryName = matchedDetails.categoryName
                     details.categoryIcon = matchedDetails.categoryIcon
                     details.pointOfInterestCategory = matchedDetails.pointOfInterestCategory
@@ -829,10 +732,10 @@ struct Explorer: View {
             }
         }
         guard ticket == generation, !Task.isCancelled, entry.id == selectedHistoryID else { return }
-        if details.address == nil {
+        if details.address == nil || details.city == nil {
             let geocoder = CLGeocoder()
             let marks = try? await geocoder.reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "pt_BR"))
-            details.address = marks?.first?.historyAddress
+            if let mark = marks?.first { details.captureAddress(from: mark) }
         }
         guard ticket == generation, !Task.isCancelled, entry.id == selectedHistoryID,
               details.address != nil || details.categoryName != nil else { return }
@@ -855,6 +758,9 @@ struct Explorer: View {
             message = unavailable
             return
         }
+        var entry = selectedHistory ?? recent.first { $0.id == cached.destination.id } ?? cached.destination
+        entry.lastVisited = Date()
+        saveRecent(entry)
         activeDestination = cached.destination.id
         lastETARequest = .distantPast
         route = cached
@@ -964,14 +870,19 @@ struct Explorer: View {
                 message = replacingRoute ? "Falha ao recalcular. Tentaremos novamente." : "Não foi possível traçar uma rota de carro até esse lugar."
                 return
             }
-            let details = pinDetails != nil
-                ? Destination.Details(address: pinAddress, categoryName: "Pino no mapa",
-                                      categoryIcon: "mappin.circle", pointOfInterestCategory: nil)
-                : Destination.Details(item: item)
-            let entry = selectedHistory ?? Destination(item, name: pinTitle ?? item.name ?? "Local selecionado",
-                                                        details: details)
-            let history = [entry] + recent.filter { $0.id != entry.id }
-            if let data = try? JSONEncoder().encode(Array(history.prefix(20))) { recentData = data }
+            var details = Destination.Details(item: item)
+            if pinDetails != nil {
+                details = Destination.Details(categoryName: "Pino no mapa", categoryIcon: "mappin.circle")
+                if let pinPlacemark { details.captureAddress(from: pinPlacemark) }
+            }
+            var entry = selectedHistory ?? Destination(item, name: pinTitle ?? item.name ?? "Local selecionado",
+                                                       details: details)
+            if replacingRoute {
+                entry = recent.first { $0.id == entry.id } ?? entry
+            } else {
+                entry.lastVisited = Date()
+            }
+            saveRecent(entry)
             let trip = TripRoute(replacement, destination: entry)
             let saved = trip.save()
             activeDestination = saved ? entry.id : ""
@@ -1044,7 +955,7 @@ private extension MKMapItem {
 
 }
 
-private struct SearchResultRow: View {
+struct SearchResultRow: View {
     let item: MKMapItem
     let origin: CLLocation
 
@@ -1057,11 +968,11 @@ private struct SearchResultRow: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: info.icon).foregroundStyle(item.categoryColor).frame(width: 26).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name ?? "Local").bold()
+                Text(item.name ?? SearchCopy.text("Local")).bold()
                 if let address = item.placemark.title {
                     Text(address).font(.caption)
                 }
-                Text("\(info.name) · \(distance)").font(.caption).foregroundStyle(.secondary)
+                Text("\(SearchCopy.text(info.name)) · \(distance)").font(.caption).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2085,8 +1996,13 @@ private extension CLLocationCoordinate2D {
 }
 
 private extension CLPlacemark {
+    var streetAddress: String? {
+        let street = [thoroughfare, subThoroughfare].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        return street.isEmpty ? nil : street
+    }
+
     var historyAddress: String? {
-        let street = [thoroughfare, subThoroughfare].compactMap { $0 }.joined(separator: ", ")
+        let street = streetAddress
         let cityAndState = [locality, administrativeArea].compactMap { $0 }.joined(separator: " – ")
         let parts = [street, subLocality, cityAndState, postalCode].compactMap { $0 }.filter { !$0.isEmpty }
         guard !parts.isEmpty else { return nil }
@@ -2100,6 +2016,9 @@ struct Destination: Codable, Identifiable {
         var categoryName: String?
         var categoryIcon: String?
         var pointOfInterestCategory: String?
+        var street: String?
+        var neighborhood: String?
+        var city: String?
 
         init(address: String? = nil, categoryName: String? = nil, categoryIcon: String? = nil,
              pointOfInterestCategory: String? = nil) {
@@ -2111,12 +2030,31 @@ struct Destination: Codable, Identifiable {
 
         init(item: MKMapItem) {
             let category = item.displayCategory
-            self.init(address: item.placemark.historyAddress, categoryName: category.name,
-                      categoryIcon: category.icon, pointOfInterestCategory: item.pointOfInterestCategory?.rawValue)
+            self.init(categoryName: category.name, categoryIcon: category.icon,
+                      pointOfInterestCategory: item.pointOfInterestCategory?.rawValue)
+            captureAddress(from: item.placemark)
+        }
+
+        mutating func captureAddress(from placemark: CLPlacemark) {
+            address = placemark.historyAddress ?? address
+            street = placemark.streetAddress ?? street
+            neighborhood = placemark.subLocality ?? neighborhood
+            city = placemark.locality ?? city
+        }
+
+        var legacyCity: String? {
+            guard let address else { return nil }
+            // Older records joined the city and state when both were available.
+            for part in address.components(separatedBy: ", ").reversed() {
+                let pair = part.components(separatedBy: " – ")
+                if pair.count == 2, pair.allSatisfy({ !$0.isEmpty }) { return pair[0] }
+            }
+            return nil
         }
     }
 
     var details: Details?
+    var lastVisited: Date?
     let point: TripPoint
     let name: String
     var id: String { String(format: "%.5f,%.5f", point.latitude, point.longitude) }
@@ -2125,6 +2063,25 @@ struct Destination: Codable, Identifiable {
         self.name = name
         self.details = details
     }
+    private var isStreetAddress: Bool {
+        details?.categoryIcon == "signpost.right" ||
+            details?.categoryName == "Endereço" ||
+            (details?.categoryIcon == "mappin.circle" && details?.categoryName == "Pino no mapa")
+    }
+
+    var recentTitle: String { isStreetAddress ? (details?.street ?? name) : name }
+
+    var recentSubtitle: String? {
+        let category = isStreetAddress ? nil : details?.categoryName.map { SearchCopy.text($0) }
+        let city = details?.city ?? details?.legacyCity
+        var seen = Set([recentTitle.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)])
+        let pieces = [category, details?.neighborhood, city]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0.folding(options: [.caseInsensitive, .diacriticInsensitive],
+                                                          locale: .current)).inserted }
+        return pieces.isEmpty ? nil : pieces.joined(separator: " · ")
+    }
+
     var item: MKMapItem {
         let result = MKMapItem(placemark: MKPlacemark(coordinate: point.coordinate))
         result.name = name
@@ -2339,7 +2296,7 @@ private struct BottomPanelHeight: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-private extension View {
+extension View {
     @ViewBuilder func mapGlass<S: Shape>(_ shape: S, interactive: Bool = false) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {

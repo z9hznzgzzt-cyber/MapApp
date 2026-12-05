@@ -39,3 +39,24 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSLocationWhenInUseUsageDescription: "Usamos sua localização para mostrar lugares próximos e traçar rotas."
+
+  MapAppSearchUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - Tests/SearchUITests
+    dependencies:
+      - target: MapApp
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  MapApp:
+    build:
+      targets:
+        MapApp: all
+    test:
+      targets:
+        - MapAppSearchUITests
+
