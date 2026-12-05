@@ -170,9 +170,20 @@ struct MapSearchPanel: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(SearchCopy.text("Limpar pesquisa"))
                     }
+                    if editing {
+                        Button {
+                            editing = false
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                                .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(SearchCopy.text("Recolher teclado"))
+                        .accessibilityIdentifier("dismiss-search-keyboard")
+                    }
                 }
                 .padding(.leading, 14)
-                .padding(.trailing, query.isEmpty ? 14 : 2)
+                .padding(.trailing, query.isEmpty && !editing ? 14 : 2)
                 .frame(minHeight: 47)
                 .background(surfaceColor.opacity(0.42), in: Capsule())
                 .mapGlass(Capsule(), interactive: true)
