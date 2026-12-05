@@ -1,0 +1,152 @@
+name: Overlane 1.1.0 · build 14
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [build-overlane-1.1.0-14]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    env:
+      # Ajuste conforme o certificado que você tem:
+      #  - "development" para Apple Development (conta gratuita ou paga)
+      #  - "ad-hoc" para Apple Distribution com profile ad hoc
+      EXPORT_METHOD: development
+      SCHEME: MapApp
+      BUNDLE_ID: com.pedro.MapApp
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar XcodeGen
+        run: command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+
+      - name: Gerar projeto Xcode
+        run: xcodegen generate
+
+      - name: Criar keychain temporário e importar certificado
+        env:
+          P12_BASE64: ${{ secrets.P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$P12_BASE64" || { echo '::error::Secret P12_BASE64 ausente'; exit 1; }
+          KEYCHAIN_PASSWORD="${KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
+          KEYCHAIN_PATH=$RUNNER_TEMP/build.keychain-db
+          echo "$P12_BASE64" | base64 --decode > $RUNNER_TEMP/certificate.p12
+          security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security import $RUNNER_TEMP/certificate.p12 -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security list-keychain -d user -s $KEYCHAIN_PATH login.keychain-db
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> $GITHUB_ENV
+
+      - name: Instalar provisioning profile
+        env:
+          PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          test -n "$PROFILE_BASE64" || { echo '::error::Secret PROVISIONING_PROFILE_BASE64 ausente'; exit 1; }
+          PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          LEGACY_PROFILES_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILES_DIR" "$LEGACY_PROFILES_DIR"
+          echo "$PROFILE_BASE64" | base64 --decode > $RUNNER_TEMP/profile.mobileprovision
+          security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          UUID=$(plutil -extract UUID raw "$RUNNER_TEMP/profile.plist")
+          TEAM_ID=$(plutil -extract TeamIdentifier.0 raw "$RUNNER_TEMP/profile.plist")
+          PROFILE_NAME=$(plutil -extract Name raw "$RUNNER_TEMP/profile.plist")
+          APP_ID=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist")
+          PROFILE_BUNDLE_ID=${APP_ID#*.}
+          if [[ "$PROFILE_BUNDLE_ID" != *'*'* ]]; then
+            echo "BUNDLE_ID=$PROFILE_BUNDLE_ID" >> "$GITHUB_ENV"
+          fi
+          echo "TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
+          echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+          cp "$RUNNER_TEMP/profile.mobileprovision" "$PROFILES_DIR/$UUID.mobileprovision"
+          cp "$RUNNER_TEMP/profile.mobileprovision" "$LEGACY_PROFILES_DIR/$UUID.mobileprovision"
+
+      - name: Archive
+        run: |
+          xcodebuild archive \
+            -project MapApp.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath $RUNNER_TEMP/MapApp.xcarchive \
+            CODE_SIGN_STYLE=Manual \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_IDENTITY="${{ vars.CODE_SIGN_IDENTITY || 'Apple Development' }}" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN_PATH"
+
+      - name: Gerar ExportOptions.plist
+        run: |
+          cat > $RUNNER_TEMP/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>$EXPORT_METHOD</string>
+            <key>teamID</key>
+            <string>$TEAM_ID</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>$BUNDLE_ID</key>
+              <string>$PROFILE_NAME</string>
+            </dict>
+            <key>compileBitcode</key>
+            <false/>
+            <key>stripSwiftSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+      - name: Exportar IPA
+        run: |
+          xcodebuild -exportArchive \
+            -archivePath $RUNNER_TEMP/MapApp.xcarchive \
+            -exportPath $RUNNER_TEMP/export \
+            -exportOptionsPlist $RUNNER_TEMP/ExportOptions.plist
+
+      - name: Verificar e nomear o IPA
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ipas=("$RUNNER_TEMP"/export/*.ipa)
+          test "${#ipas[@]}" -eq 1
+          unzip -tq "${ipas[0]}"
+          unzip -Z1 "${ipas[0]}" | grep -E '^Payload/[^/]+[.]app/_CodeSignature/CodeResources$'
+          verification_dir=$(mktemp -d)
+          unzip -q "${ipas[0]}" -d "$verification_dir"
+          apps=("$verification_dir"/Payload/*.app)
+          test "${#apps[@]}" -eq 1
+          codesign --verify --deep --strict "${apps[0]}"
+          test -f "${apps[0]}/embedded.mobileprovision"
+          test "$(plutil -extract CFBundleShortVersionString raw "${apps[0]}/Info.plist")" = "1.1.0"
+          test "$(plutil -extract CFBundleVersion raw "${apps[0]}/Info.plist")" = "14"
+          cp "${ipas[0]}" "$RUNNER_TEMP/Overlane-1.1.0-build-14.ipa"
+
+      - name: Enviar o IPA para download direto
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/Overlane-1.1.0-build-14.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Limpar keychain
+        if: always()
+        run: security delete-keychain "$KEYCHAIN_PATH" || true
+
