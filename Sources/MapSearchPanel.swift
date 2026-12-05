@@ -94,7 +94,6 @@ struct MapSearchPanel: View {
     }
 
     var body: some View {
-        let shape = SearchPanelShape()
         let availableHeight = max(0, container.height - keyboardOverlap)
         let fillsAvailableHeight = keyboardOverlap > 0 || verticalSizeClass == .compact
         VStack(spacing: 0) {
@@ -103,12 +102,10 @@ struct MapSearchPanel: View {
         }
         .frame(height: fillsAvailableHeight ? availableHeight : availableHeight * 0.82)
         .frame(maxWidth: 640)
-        .background {
-            shape.fill(surfaceColor.opacity(reduceTransparency ? 1 : (isDark ? 0.48 : 0.68)))
-                .mapGlass(shape)
-                .ignoresSafeArea(.container, edges: .bottom)
-        }
         .padding(.bottom, keyboardOverlap)
+        .background(alignment: .top) {
+            panelBackdrop
+        }
         .task {
             await Task.yield()
             if !Task.isCancelled { editing = true }
@@ -136,6 +133,20 @@ struct MapSearchPanel: View {
             }
         }
         .tint(Color.primary)
+    }
+
+    private var panelBackdrop: some View {
+        GeometryReader { geometry in
+            let shape = SearchPanelShape()
+            let frame = geometry.frame(in: .global)
+            let bottom = max(frame.maxY, keyboardFrame?.maxY ?? frame.maxY)
+
+            shape.fill(surfaceColor.opacity(reduceTransparency ? 1 : (isDark ? 0.48 : 0.68)))
+                .mapGlass(shape)
+                .frame(height: bottom - frame.minY)
+        }
+        .ignoresSafeArea(.container, edges: .bottom)
+        .allowsHitTesting(false)
     }
 
     private var header: some View {
