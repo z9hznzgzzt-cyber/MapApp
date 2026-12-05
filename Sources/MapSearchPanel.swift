@@ -64,11 +64,14 @@ struct MapSearchPanel: View {
     @FocusState private var editing: Bool
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @State private var exampleIndex = 0
 
+    private var isDark: Bool { colorScheme == .dark }
+    private var surfaceColor: Color { isDark ? .black : .white }
     private var isEmpty: Bool { query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var rotatesExamples: Bool { query.isEmpty && !editing && !reduceMotion }
     private var examples: [String] {
@@ -92,7 +95,7 @@ struct MapSearchPanel: View {
         .frame(height: editing || verticalSizeClass == .compact ? height : height * 0.82)
         .frame(maxWidth: 640)
         .background {
-            shape.fill(.black.opacity(reduceTransparency ? 1 : 0.48))
+            shape.fill(surfaceColor.opacity(reduceTransparency ? 1 : (isDark ? 0.48 : 0.68)))
                 .mapGlass(shape)
                 .ignoresSafeArea(.container, edges: .bottom)
         }
@@ -114,13 +117,14 @@ struct MapSearchPanel: View {
                 if !Task.isCancelled { exampleIndex += 1 }
             }
         }
+        .tint(Color.primary)
         .accessibilityIdentifier("map-search-panel")
     }
 
     private var header: some View {
         VStack(spacing: 8) {
             Capsule()
-                .fill(.white.opacity(0.36))
+                .fill(Color.primary.opacity(0.36))
                 .frame(width: 36, height: 4)
                 .accessibilityHidden(true)
             HStack(spacing: 10) {
@@ -129,7 +133,7 @@ struct MapSearchPanel: View {
                     TextField(
                         SearchCopy.text("Buscar no mapa"),
                         text: $query,
-                        prompt: Text(prompt).foregroundColor(.white.opacity(0.90))
+                        prompt: Text(prompt).foregroundColor(.secondary)
                     )
                     .accessibilityLabel(SearchCopy.text("Buscar no mapa"))
                     .accessibilityIdentifier("map-search-field")
@@ -152,7 +156,7 @@ struct MapSearchPanel: View {
                 .padding(.leading, 14)
                 .padding(.trailing, query.isEmpty ? 14 : 2)
                 .frame(minHeight: 47)
-                .background(.black.opacity(0.33), in: Capsule())
+                .background(surfaceColor.opacity(0.42), in: Capsule())
                 .mapGlass(Capsule(), interactive: true)
 
                 Button {
@@ -162,7 +166,7 @@ struct MapSearchPanel: View {
                     Image(systemName: "xmark")
                         .font(.callout.weight(.semibold))
                         .frame(width: 44, height: 44)
-                        .background(.black.opacity(0.30), in: Circle())
+                        .background(surfaceColor.opacity(0.42), in: Circle())
                         .mapGlass(Circle(), interactive: true)
                 }
                 .buttonStyle(.plain)
@@ -233,7 +237,7 @@ struct MapSearchPanel: View {
         if recent.isEmpty {
             Section {
                 Text(SearchCopy.text("Nenhum destino recente."))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(.secondary)
                     .listRowBackground(rowBackground)
             } header: {
                 recentHeading
@@ -267,17 +271,17 @@ struct MapSearchPanel: View {
     private var recentHeading: some View {
         Text(SearchCopy.text("Recentes"))
             .font(.title3.bold())
-            .foregroundStyle(.white)
+            .foregroundStyle(.primary)
             .textCase(nil)
             .accessibilityAddTraits(.isHeader)
     }
 
-    private var rowBackground: Color { .black.opacity(reduceTransparency ? 1 : 0.42) }
+    private var rowBackground: Color { surfaceColor.opacity(reduceTransparency ? 1 : 0.42) }
 
     private func sectionTitle(_ key: String) -> some View {
         Text(SearchCopy.text(key))
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white.opacity(0.92))
+            .foregroundStyle(.primary)
             .textCase(nil)
             .accessibilityAddTraits(.isHeader)
     }
@@ -288,14 +292,14 @@ struct MapSearchPanel: View {
                 Image(systemName: entry.details?.categoryIcon ?? "mappin")
                     .font(.subheadline.weight(.medium))
                     .frame(width: 32, height: 32)
-                    .background(.white.opacity(0.12), in: Circle())
+                    .background(Color.primary.opacity(0.12), in: Circle())
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.recentTitle).font(.subheadline.weight(.semibold))
                     if let subtitle = entry.recentSubtitle {
                         Text(subtitle)
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.90))
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
