@@ -1135,12 +1135,15 @@ private struct NavigationCameraZoom {
         return min(Self.maximumDistance, Self.stoppedDistance + citySpeedKmh * (100.0 / 60) + highwaySpeedKmh * 4)
     }
 
+    private var previewSpeedFraction: Double {
+        min(1, max(0, ((filteredSpeedKmh ?? 0) - 60) / (Self.maximumSpeedKmh - 60)))
+    }
+
+    var previewBlendLength: Double { 100 + 50 * previewSpeedFraction }
+
     func previewWeight(at distance: Double) -> Double {
-        let city = min(1, max(0, (500 - distance) / 100))
-        let highway = min(1, max(0, (1_000 - distance) / 150))
-        // Blend in the longer look-ahead just above 60 km/h to avoid oscillating at the threshold.
-        let speedBlend = min(1, max(0, ((filteredSpeedKmh ?? 0) - 60) / 5))
-        return city + (1 - city) * highway * speedBlend
+        let activationDistance = 1_000 + 4_000 * previewSpeedFraction
+        return min(1, max(0, (activationDistance - distance) / previewBlendLength))
     }
 
     static func limitedDistance(from current: Double, toward target: Double, duration: TimeInterval) -> Double {
@@ -1153,11 +1156,11 @@ private struct ManeuverCameraPreview {
     let entryRemaining: Double
     let entryDistance: Double
     let entryWeight: Double
+    let blendLength: Double
     var target: (distance: Double, rotation: Double)
 
     func weight(remaining: Double) -> Double {
-        let blendLength = entryRemaining > 500 ? 150.0 : 100.0
-        return min(1, entryWeight + max(0, entryRemaining - remaining) / blendLength)
+        min(1, entryWeight + max(0, entryRemaining - remaining) / blendLength)
     }
 }
 
@@ -1198,11 +1201,11 @@ private struct ManeuverCameraFraming {
 
     func target(for points: [SIMD2<Double>], heading: Double, appliedHeading: Double,
                 entryDistance: Double, weight: Double, allowsRotation: Bool) -> (distance: Double, rotation: Double) {
-        let maximum = NavigationCameraZoom.maximumDistance
+        let rotationThreshold = NavigationCameraZoom.maximumDistance
         let straight = distanceToFit(points, heading: heading)
         var distance = straight
         var rotation = 0.0
-        if allowsRotation && straight > maximum {
+        if allowsRotation && straight > rotationThreshold {
             let center = points.reduce(SIMD2<Double>.zero, +)
             let direction = Self.local(center, heading: heading)
             let offset = atan2(direction.x, direction.y) * 180 / .pi
@@ -1213,13 +1216,14 @@ private struct ManeuverCameraFraming {
                 if required < distance {
                     distance = required
                     rotation = candidate
-                    if required <= maximum { break }
+                    if required <= rotationThreshold { break }
                 }
             }
         }
         // Keep the exit in view while the actual camera is still turning toward the target.
         let visibleDistance = max(distance, distanceToFit(points, heading: appliedHeading))
-        let framedDistance = max(NavigationCameraZoom.stoppedDistance, min(maximum, visibleDistance))
+        guard visibleDistance.isFinite else { return (entryDistance, 0) }
+        let framedDistance = max(NavigationCameraZoom.stoppedDistance, visibleDistance)
         return (entryDistance + (framedDistance - entryDistance) * weight, rotation * weight)
     }
 
@@ -1691,7 +1695,7 @@ private struct Satellite: UIViewRepresentable {
             } else {
                 let preview = maneuverCameraTarget(on: map, from: point, heading: driveHeading, at: position.timestamp,
                                                    baseDistance: baseDistance)
-                let desiredDistance = preview?.distance ?? baseDistance
+                let desiredDistance = max(baseDistance, preview?.distance ?? baseDistance)
                 let distance = navigationPose == nil && preview != nil ? desiredDistance :
                     NavigationCameraZoom.limitedDistance(from: currentDistance, toward: desiredDistance, duration: duration)
                 maneuverHeadingOffset = navigationNorthUp ? 0 : ManeuverCameraFraming.limitedRotation(
@@ -1738,6 +1742,7 @@ private struct Satellite: UIViewRepresentable {
                 guard weight > 0 else { return nil }
                 maneuverPreview = ManeuverCameraPreview(position: preview.position, entryRemaining: preview.distance,
                                                         entryDistance: baseDistance, entryWeight: weight,
+                                                        blendLength: navigationZoom.previewBlendLength,
                                                         target: (baseDistance, 0))
             }
             guard let active = maneuverPreview else { return nil }

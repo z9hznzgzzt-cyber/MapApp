@@ -1,0 +1,71 @@
+name: Validar antecipação da câmera do Overlane
+on:
+  push:
+    branches: [validacao-camera-1-a-5-km]
+permissions:
+  contents: read
+jobs:
+  zoom:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Executar verificações da câmera em Swift
+        shell: bash
+        run: |
+          {
+            printf 'import Foundation\n'
+            sed -n '/^private struct NavigationCameraZoom {/,/^private enum NavigationMarkerFraming {/p' Sources/Vou.swift | sed '$d'
+            cat <<'SWIFT'
+          func validate() {
+              func fresh(_ kmh: Double) -> NavigationCameraZoom {
+                  var zoom = NavigationCameraZoom()
+                  zoom.update(speedMetersPerSecond: kmh / 3.6, timestamp: Date(timeIntervalSince1970: 0), interval: 1)
+                  return zoom
+              }
+              let limits = [(0.0, 1_000.0), (30, 1_000), (60, 1_000), (70, 1_800),
+                            (80, 2_600), (90, 3_400), (100, 4_200), (110, 5_000), (130, 5_000)]
+              for (speed, threshold) in limits {
+                  let zoom = fresh(speed)
+                  assert(zoom.previewWeight(at: threshold + 0.01) == 0)
+                  assert(zoom.previewWeight(at: threshold - 0.01) > 0)
+                  let halfway = zoom.previewWeight(at: threshold - zoom.previewBlendLength / 2)
+                  assert(abs(halfway - 0.5) < 0.000_001)
+                  assert(zoom.previewWeight(at: threshold - zoom.previewBlendLength - 1) == 1)
+              }
+              for (speed, distance) in [(0.0, 200.0), (30, 250), (60, 300), (80, 380), (100, 460), (110, 500), (130, 500)] {
+                  assert(abs(fresh(speed).speedDistance - distance) < 0.000_001)
+              }
+          
+              let highway = fresh(110)
+              let cityAfterBraking = fresh(20)
+              let active = ManeuverCameraPreview(position: 5_000, entryRemaining: 4_999,
+                                                 entryDistance: highway.speedDistance,
+                                                 entryWeight: highway.previewWeight(at: 4_999),
+                                                 blendLength: highway.previewBlendLength, target: (500, 0))
+              assert(active.weight(remaining: 4_999) > 0)
+              assert(active.weight(remaining: 4_900) < 1)
+              assert(active.weight(remaining: 4_800) == 1)
+              assert(cityAfterBraking.previewWeight(at: 4_800) == 0)
+          
+              let frame = ManeuverCameraFraming(footprint: [.init(-1, -1), .init(1, -1), .init(1, 2), .init(-1, 2)])!
+              func target(_ remaining: Double, nearSide: Double = 0) -> Double {
+                  frame.target(for: [.init(nearSide, remaining)], heading: 0, appliedHeading: 0,
+                               entryDistance: active.entryDistance, weight: active.weight(remaining: remaining),
+                               allowsRotation: false).distance
+              }
+              let far = target(4_800)
+              let mid = target(2_000)
+              let near = target(100)
+              assert(far > 500 && far > mid && mid > near)
+              assert(target(100, nearSide: 600) > near)
+              assert(abs(max(cityAfterBraking.speedDistance, near) - 233.333_333) < 0.000_01)
+              assert(max(highway.speedDistance, near) == 500)
+              assert(NavigationCameraZoom.limitedDistance(from: 500, toward: far, duration: 1) == 545)
+              assert(NavigationCameraZoom.limitedDistance(from: far, toward: near, duration: 1) == far - 20)
+              print("Antecipação, freada, visibilidade, piso por velocidade e suavização: OK")
+          }
+          validate()
+          SWIFT
+          } > "$RUNNER_TEMP/overlane-zoom.swift"
+          swift "$RUNNER_TEMP/overlane-zoom.swift"
