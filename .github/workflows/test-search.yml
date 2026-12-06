@@ -1,0 +1,84 @@
+name: Validar busca do Overlane
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  search-ui:
+    runs-on: macos-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verificar presença da suíte de busca
+        run: |
+          test -d Tests/SearchUITests && test -f Sources/MapSearchPanel.swift || {
+            echo '::error::Suíte de busca não existe nesta branch; execute na branch overlane-1.11.'
+            exit 1
+          }
+      - name: Validar fronteiras do histórico
+        shell: bash
+        run: |
+          {
+            printf 'import Foundation\nstruct Destination { var id: Int; var lastVisited: Date? }\n'
+            sed -n '/^enum RecentPeriod:/,/^}/p' Sources/MapSearchPanel.swift
+            cat <<'SWIFT'
+          let iso = ISO8601DateFormatter()
+          func date(_ value: String) -> Date { iso.date(from: value)! }
+          var calendar = Calendar(identifier: .gregorian)
+          calendar.firstWeekday = 2
+          calendar.timeZone = TimeZone(identifier: "America/Fortaleza")!
+          let june = date("2026-06-10T03:30:00Z")
+          assert(RecentPeriod.containing(date("2026-06-10T03:00:00Z"), relativeTo: june, calendar: calendar) == .today)
+          assert(RecentPeriod.containing(date("2026-06-10T02:59:59Z"), relativeTo: june, calendar: calendar) == .week)
+          assert(RecentPeriod.containing(date("2026-06-08T02:59:59Z"), relativeTo: june, calendar: calendar) == .month)
+          assert(RecentPeriod.containing(date("2026-06-01T02:59:59Z"), relativeTo: june, calendar: calendar) == .earlier)
+          let saturday = date("2026-08-01T12:00:00Z")
+          assert(RecentPeriod.containing(date("2026-07-31T12:00:00Z"), relativeTo: saturday, calendar: calendar) == .week)
+          let entries = [Destination(id: 30, lastVisited: nil), Destination(id: 31, lastVisited: nil)] +
+              (0..<19).map { Destination(id: $0, lastVisited: june.addingTimeInterval(-Double($0))) }
+          let groups = RecentPeriod.groups(from: entries, now: june, calendar: calendar)
+          assert(groups.values.flatMap { $0 }.count == 20)
+          assert(groups[.today]?.map(\.id) == Array(0..<19))
+          assert(groups[.earlier]?.map(\.id) == [30])
+          print("Dia, semana, mês, fuso e 20 recentes: OK")
+          SWIFT
+          } > "$RUNNER_TEMP/SearchPeriods.swift"
+          swift "$RUNNER_TEMP/SearchPeriods.swift"
+      - name: Validar teclado e histórico no simulador
+        shell: bash
+        run: |
+          export CM_BUILD_DIR="$GITHUB_WORKSPACE"
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          set -euo pipefail
+          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json, sys; runtimes = json.load(sys.stdin)["devices"]; print(next(d["udid"] for r, devices in reversed(list(runtimes.items())) if ".iOS-" in r for d in devices if d["name"].startswith("iPhone")))')
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          mkdir -p dist
+          destination="platform=iOS Simulator,id=$device"
+          xcodebuild build-for-testing -project MapApp.xcodeproj -scheme MapApp -destination "$destination" -derivedDataPath "$CM_BUILD_DIR/DerivedData" CODE_SIGNING_ALLOWED=NO
+          xcrun simctl install "$device" "$CM_BUILD_DIR/DerivedData/Build/Products/Debug-iphonesimulator/MapApp.app"
+          xcrun simctl privacy "$device" grant location com.pedro.MapApp
+          xcrun simctl location "$device" set "-3.7319,-38.5267"
+          container=$(xcrun simctl get_app_container "$device" com.pedro.MapApp data)
+          python3 Tests/SearchUITests/seed_history.py "$container"
+          status=0
+          xcodebuild test-without-building -project MapApp.xcodeproj -scheme MapApp -destination "$destination" -derivedDataPath "$CM_BUILD_DIR/DerivedData" -parallel-testing-enabled NO -resultBundlePath "$CM_BUILD_DIR/dist/SearchUITests.xcresult" || status=$?
+          if [ -d dist/SearchUITests.xcresult ]; then
+            xcrun xcresulttool export attachments --path dist/SearchUITests.xcresult --output-path dist/search-captures
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: busca-simulador
+          path: |
+            dist/search-captures/*.png
+            dist/search-captures/*.jpg
+            dist/search-captures/*.txt
+            dist/search-captures/manifest.json
