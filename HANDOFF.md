@@ -3,8 +3,9 @@
 ## Estado atual
 - **Linha estável de referência** `1.0.10` (build `10`, commit `ae2c46f929ae50f5fb09c0880779b5f55ca17aef`). Esse commit está no histórico da `main` e é o alvo confirmado da tag [`v1.0.10`](https://github.com/z9hznzgzzt-cyber/MapApp/tree/v1.0.10).
 - **Última build arquivada** `14` (`1.1.0`). O commit `911719f6d67c58c01e70e2df1ef7ed0649911d2d` foi preservado em [`arquivo/build-1.1.0-14`](https://github.com/z9hznzgzzt-cyber/MapApp/tree/arquivo/build-1.1.0-14).
-- **Próxima build prevista** `15`, sujeita à conferência antes de compilar. A `overlane-1.11` ainda estava com `CURRENT_PROJECT_VERSION: "10"` no último registro.
-- A validação da infraestrutura foi informada pelo usuário. A validação da câmera da build 14 em movimento no iPhone segue como etapa separada.
+- **Build reservada no código (`overlane-1.1`):** `15` (`1.1.0`, commit [`d969d02`](https://github.com/z9hznzgzzt-cyber/MapApp/commit/d969d02018238b31d8885c3ccdb779a00919c668) — aguardando compilação via GitHub Actions, Codemagic ou Xcode e teste em movimento no iPhone).
+- **Próxima build prevista** `16`, sujeita à conferência antes de compilar. A `overlane-1.11` ainda está com `CURRENT_PROJECT_VERSION: "10"` no último registro.
+- A validação da infraestrutura foi informada pelo usuário. A validação da câmera da build 15 em movimento no iPhone segue pendente (o teste em campo da build 14 motivou os ajustes da build 15).
 
 ## Auditoria das 18 branches temporárias
 
@@ -24,13 +25,14 @@ Comparadas com `main`, `overlane-1.1` e `overlane-1.11`. Nenhum PR aberto no mom
 
 ## Próximos passos
 
-- Confirmar o número da próxima build antes de compilar nas branches oficiais.
-- Validar em movimento no iPhone os ajustes de câmera da build 14 antes de integrar a `1.1` à `1.11`.
+- Confirmar o número da próxima build antes de compilar nas branches oficiais (`15` já reservada para `overlane-1.1`; próxima livre: `16`).
+- Compilar a build 15 na `overlane-1.1` e validar em movimento no iPhone antes de integrar a `1.1` à `1.11`.
 
 ## Últimas passagens de bastão
 
 | Data | Agente | Commit | Feito | Próximo passo |
 | --- | --- | --- | --- | --- |
+| 06/12/2026 | Antigravity | `d969d02` (`1.1`) | Aplicados ajustes de câmera e rotatória da build 15 na `overlane-1.1` e reservado número 15 no contador global (próxima livre: `16`). | Compilar build 15 (Actions, Codemagic ou Xcode) e validar em movimento no iPhone. |
 | 06/12/2026 | Codex | `ae2c46f` / `911719f` | Confirmei a tag criada pelo usuário, preservei a referência da build 14 e removi as seis branches auditadas. Restam as três oficiais, a referência de arquivo e as 12 temporárias com material exclusivo. | Validar a câmera da build 14 em movimento no iPhone. |
 | 06/12/2026 | Codex | `911719f` | Preservei a build 14 e concluí a auditoria das 18 branches temporárias. | Criar e conferir `v1.0.10`, depois remover as seis candidatas. |
 | 06/12/2026 | Antigravity | Inicial (infra) | Adicionados `AGENTS.md`, `HANDOFF.md`, `build-ios.yml` (`workflow_dispatch`, dupla cópia de perfil, checagem de bundle ID e SHA-256) e `test-search.yml` (`workflow_dispatch`); próximo passo: alinhar `main` com `1.0.10` (`ae2c46f`). | Validar `build-ios.yml` e `test-search.yml`, depois criar tag `v1.0.10` e limpar branches antigas. |
