@@ -8,8 +8,16 @@ import UIKit.UIGestureRecognizerSubclass
 
 @main
 struct VouApp: App {
+    @Environment(\.scenePhase) private var phase
+
     var body: some Scene {
-        WindowGroup { Home() }
+        WindowGroup {
+            Home()
+                .onAppear { UIApplication.shared.isIdleTimerDisabled = phase == .active }
+                .onChange(of: phase) { phase in
+                    UIApplication.shared.isIdleTimerDisabled = phase == .active
+                }
+        }
     }
 }
 
@@ -88,12 +96,15 @@ struct Home: View {
 struct Explorer: View {
     let fix: CLLocation
     @ScaledMetric(relativeTo: .title3) private var mapControlSize = 55.0
+    @ScaledMetric(relativeTo: .title2) private var maneuverIconSize = 22.0 * 4 / 3
     @Environment(\.scenePhase) private var phase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @AppStorage("activeDestination.v1") private var activeDestination = ""
     @State private var attemptedRefresh = false
     @State private var showsSettings = false
     @State private var cameraHeading: CLLocationDirection = 0
-    @AppStorage("mapNorthUp") private var northUp = false
+    @State private var northReset = 0
+    @State private var navigationNorthUp = false
     @State private var showRecenter = false
     @State private var bottomPanelHeight: CGFloat = 60
     @State private var cameraRequest = MapFocusRequest(target: .location)
@@ -129,6 +140,8 @@ struct Explorer: View {
     @State private var nextReroute = Date.distantPast
     @State private var geocoder: CLGeocoder?
     @State private var selectedStyle: MKIconStyle?
+    @State private var visiblePOICoordinate: CLLocationCoordinate2D?
+    @AppStorage("mapShowsPerspective") private var showsPerspective = true
     @State private var pinTitle: String?
     @State private var pinDetails: String?
     @State private var pinAddress: String?
@@ -142,107 +155,145 @@ struct Explorer: View {
 
     var body: some View {
         GeometryReader { bounds in
-        ZStack(alignment: .bottom) {
-        ZStack {
-            Satellite(location: fix, place: place,
-                      route: route, guidance: guidance, focus: cameraRequest.target, pinTitle: pinTitle,
-                      showTrafficLayer: showTrafficLayer, northUp: northUp, attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,
-                      onRecenterVisibility: { showRecenter = $0 }, onHeadingChange: { cameraHeading = $0 },
-                      onAutomaticRecenter: { focusMap(.location) }, onPick: pickOnMap)
-                .id(cameraRequest.id)
-        }
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
-            .sheet(isPresented: $showsSettings) { NavigationSettings() }
-            .onChange(of: speechEnabled) { enabled in
-                if !enabled { voice.reset() }
-            }
-            .task(id: phase == .active && network.online == true) {
-                if phase == .active && network.online == true && !attemptedRefresh && activeDestination.isEmpty {
-                    attemptedRefresh = true
-                    await TripRoute.refreshIfNeeded()
-                } else if phase != .active {
-                    attemptedRefresh = false
+            ZStack(alignment: .bottom) {
+                ZStack {
+                    Satellite(
+                        location: fix,
+                        place: place,
+                        route: route,
+                        guidance: guidance,
+                        focus: cameraRequest.target,
+                        visiblePOICoordinate: route == nil ? visiblePOICoordinate : nil,
+                        showsPerspective: showsPerspective,
+                        pinTitle: pinTitle,
+                        showTrafficLayer: showTrafficLayer,
+                        northReset: northReset,
+                        navigationNorthUp: navigationNorthUp,
+                        attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,
+                        onRecenterVisibility: { showRecenter = $0 },
+                        onHeadingChange: { cameraHeading = $0 },
+                        onAutomaticRecenter: {
+                            if route != nil || visiblePOICoordinate == nil { focusMap(.location) }
+                        },
+                        onPick: pickOnMap
+                    )
+                        .id(cameraRequest.id)
                 }
-            }
-            .onAppear { TripRoute.purgeExpired() }
-            .onDisappear { voice.reset(); cancelTrafficETA() }
-            .onChange(of: fix.timestamp) { _ in trackPosition() }
-            .onChange(of: network.online) { _ in
-                if place == nil && !query.isEmpty { lookup() }
-                if network.online == true {
-                    lastETARequest = .distantPast
-                    trackPosition()
-                } else {
+                .ignoresSafeArea()
+                .sheet(isPresented: $showsSettings) { NavigationSettings() }
+                .onChange(of: speechEnabled) { enabled in
+                    if !enabled { voice.reset() }
+                }
+                .task(id: phase == .active && network.online == true) {
+                    if phase == .active && network.online == true && !attemptedRefresh && activeDestination.isEmpty {
+                        attemptedRefresh = true
+                        await TripRoute.refreshIfNeeded()
+                    } else if phase != .active {
+                        attemptedRefresh = false
+                    }
+                }
+                .onAppear { TripRoute.purgeExpired() }
+                .onDisappear {
+                    voice.reset()
                     cancelTrafficETA()
                 }
-            }
-            .task(id: network.online == true ? selectedHistoryID : nil) {
-                guard network.online == true, let entry = selectedHistory else { return }
-                await recoverDetails(for: entry)
-            }
-            .task(id: waitingForSearch) {
-                guard waitingForSearch else { return }
-                while !Task.isCancelled {
-                    do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
-                    if network.available && waitingForSearch { lookup() }
+                .onChange(of: fix.timestamp) { _ in trackPosition() }
+                .onChange(of: network.online) { _ in
+                    if place == nil && !query.isEmpty { lookup() }
+                    if network.online == true {
+                        lastETARequest = .distantPast
+                        trackPosition()
+                    } else {
+                        cancelTrafficETA()
+                    }
                 }
-            }
-            .overlay(alignment: .topTrailing) {
-                VStack(alignment: .trailing, spacing: 12) {
-                    if let guidance {
-                        HStack(spacing: 14) {
-                            Image(systemName: busy ? "arrow.triangle.2.circlepath" : guidance.maneuverSymbol)
-                                .font(.title2).accessibilityHidden(true)
-                            Divider().frame(height: 40)
-                            VStack(alignment: .leading, spacing: 4) {
+                .task(id: network.online == true ? selectedHistoryID : nil) {
+                    guard network.online == true, let entry = selectedHistory else { return }
+                    await recoverDetails(for: entry)
+                }
+                .task(id: waitingForSearch) {
+                    guard waitingForSearch else { return }
+                    while !Task.isCancelled {
+                        do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+                        if network.available && waitingForSearch { lookup() }
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    VStack(alignment: .trailing, spacing: 12) {
+                        if let guidance {
+                            HStack(spacing: 14) {
+                                VStack(spacing: 4) {
+                                    Image(systemName: busy ? "arrow.triangle.2.circlepath" : guidance.maneuverSymbol)
+                                        .font(.system(size: maneuverIconSize))
+                                        .accessibilityHidden(true)
+                                    let distance = guidance.distanceLabel
+                                    if !distance.isEmpty {
+                                        Text(distance.hasPrefix("Em ") ? String(distance.dropFirst(3)) : distance)
+                                            .font(.title3.weight(.semibold))
+                                            .multilineTextAlignment(.center)
+                                    }
+                                }
+                                Divider().frame(height: 40)
                                 Text(busy ? "Recalculando rota…" : guidance.instruction)
                                     .font(.title3.weight(.semibold))
-                                if !guidance.distanceLabel.isEmpty {
-                                    Text(guidance.distanceLabel).font(.headline)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.padding(16).mapGlass(RoundedRectangle(cornerRadius: 26))
-                    }
-                    compassButton
-                }.padding(.horizontal, 16).padding(.top, 8)
-            }
-            Group {
-                if let trip = route, let guide = guidance {
-                    VStack(alignment: .trailing, spacing: 10) {
-                        if showRecenter { locationButton.padding(.trailing, 16) }
-                        tripFooter(trip, guide)
-                    }.padding(.bottom, 4)
-                } else if let place {
-                    VStack(alignment: .trailing, spacing: 10) {
-                        if showRecenter { locationButton.padding(.trailing, 16) }
-                        placeCard(place)
-                    }
-                } else {
-                    HStack(alignment: .bottom, spacing: 8) {
-                        searchPanel(height: bounds.size.height)
-                        VStack(spacing: 8) {
-                            if showRecenter { locationButton }
-                            Button { editing = false; showsSettings = true } label: {
-                                Image(systemName: "gearshape").font(.title3)
-                                    .frame(width: mapControlSize, height: mapControlSize).mapGlass(Circle())
-                            }.accessibilityLabel("Configurações")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }.padding(16).mapGlass(RoundedRectangle(cornerRadius: 26))
                         }
-                    }.padding(.horizontal, 12).padding(.bottom, 4)
+                        compassButton
+                    }.padding(.horizontal, 16).padding(.top, 8)
                 }
+                Group {
+                    if let trip = route, let guide = guidance {
+                        VStack(alignment: .trailing, spacing: 10) {
+                            mapViewControls.padding(.trailing, 16)
+                            tripFooter(trip, guide)
+                        }.padding(.bottom, 4)
+                    } else if let place {
+                        VStack(alignment: .trailing, spacing: 10) {
+                            mapViewControls.padding(.trailing, 16)
+                            ViewThatFits(in: .vertical) {
+                                placeCard(place).fixedSize(horizontal: false, vertical: true)
+                                ScrollView { placeCard(place) }
+                            }
+                        }
+                    } else {
+                        HStack(alignment: .bottom, spacing: 8) {
+                            searchPanel(height: bounds.size.height)
+                            VStack(spacing: 8) {
+                                mapViewControls
+                                Button {
+                                    editing = false
+                                    showsSettings = true
+                                } label: {
+                                    mapControlLabel {
+                                        Image(systemName: "gearshape").font(.title3)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Configurações")
+                            }
+                        }.padding(.horizontal, 12).padding(.bottom, 4)
+                    }
+                }
+                .background(GeometryReader { geometry in
+                    Color.clear.preference(key: BottomPanelHeight.self, value: geometry.size.height)
+                })
+                .onPreferenceChange(BottomPanelHeight.self) { bottomPanelHeight = $0 }
+                .environment(\.colorScheme, .dark)
+                .tint(.white)
+                .zIndex(1)
             }
-            .background(GeometryReader { geometry in
-                Color.clear.preference(key: BottomPanelHeight.self, value: geometry.size.height)
-            })
-            .onPreferenceChange(BottomPanelHeight.self) { bottomPanelHeight = $0 }
-            .environment(\.colorScheme, .dark)
-            .tint(.white)
-            .zIndex(1)
-        }
         }
     }
 
     private var compassButton: some View {
-        Button { northUp.toggle() } label: {
+        Button {
+            if route != nil {
+                navigationNorthUp.toggle()
+            } else {
+                northReset &+= 1
+            }
+        } label: {
             VStack(spacing: 1) {
                 Image(systemName: "location.north.fill")
                     .rotationEffect(.degrees(-cameraHeading))
@@ -253,15 +304,40 @@ struct Explorer: View {
             .mapGlass(Circle(), interactive: true)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(northUp ? "Desbloquear norte" : "Fixar norte no topo")
+        .accessibilityLabel(route != nil && navigationNorthUp ? "Orientar na direção do movimento" : "Voltar ao norte")
         .accessibilityValue(Text("\(Int(cameraHeading.rounded()) % 360) graus"))
+    }
+
+    private var mapViewControls: some View {
+        VStack(spacing: 8) {
+            if showRecenter { locationButton }
+            Button { showsPerspective.toggle() } label: {
+                mapControlLabel {
+                    Text(showsPerspective ? "3D" : "2D").font(.headline)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Modo de visualização do mapa")
+            .accessibilityValue(showsPerspective ? "3D" : "2D")
+            .accessibilityHint(showsPerspective ? "Alterna para a vista de cima" : "Alterna para a vista em perspectiva")
+        }
     }
 
     private var locationButton: some View {
         Button { focusMap(.location) } label: {
-            Image(systemName: "location.fill").font(.title3)
-                .frame(width: 50, height: 50).mapGlass(Circle())
-        }.accessibilityLabel("Seguir minha localização")
+            mapControlLabel {
+                Image(systemName: "location.fill").font(.title3)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Seguir minha localização")
+    }
+
+    private func mapControlLabel<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        label()
+            .frame(width: 50, height: 50)
+            .mapGlass(Circle(), interactive: true)
+            .contentShape(Rectangle())
     }
 
     private func focusMap(_ target: MapFocusRequest.Target) {
@@ -296,7 +372,11 @@ struct Explorer: View {
                         Image(systemName: icon).font(.system(size: 30, weight: .semibold))
                     }
                 }.foregroundStyle(.white)
-                    .frame(width: 49, height: 49).background(selectedStyle.map { Color($0.backgroundColor) } ?? (color == .white ? Color(white: 0.30) : color), in: Circle())
+                    .frame(width: 49, height: 49)
+                    .background(
+                        selectedStyle.map { Color($0.backgroundColor) } ?? (color == .white ? Color(white: 0.30) : color),
+                        in: Circle()
+                    )
                     .frame(maxWidth: .infinity).accessibilityHidden(true)
                 Button {
                     editing = false
@@ -320,10 +400,7 @@ struct Explorer: View {
                 Image(systemName: "mappin").accessibilityHidden(true)
                 Text(address)
                     .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
-                Button { navigate(to: item) } label: {
-                    Label("Ir", systemImage: "location.fill").font(.title3.bold())
-                        .padding(.horizontal, 16).frame(minHeight: 50)
-                }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(.green).disabled(busy)
+                goButton { navigate(to: item) }.disabled(busy)
             }.padding(10)
                 .background {
                     let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -340,25 +417,33 @@ struct Explorer: View {
             .padding(.horizontal, 12).padding(.bottom, 4)
     }
 
+    private func goButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label("Ir", systemImage: "location.fill").font(.title3.bold())
+                .padding(.horizontal, 16).frame(minHeight: 50)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .tint(.green)
+    }
+
     private func searchPanel(height: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let destinations = recent
+        let resumableDestination = route == nil && query.isEmpty && place == nil
+            ? destinations.first(where: { $0.id == activeDestination }) : nil
+        return VStack(alignment: .leading, spacing: 8) {
             searchControls
             if panelExpanded || place != nil || busy || !message.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    if route == nil && query.isEmpty && place == nil,
-                       let entry = recent.first(where: { $0.id == activeDestination }) {
-                        Button("Retomar viagem para " + entry.name) {
-                            cancelRouteRequest()
-                            clearPinAddress()
-                            let destination = entry.item
-                            selectedHistoryID = entry.id
-                            place = destination
-                            focusMap(.place(destination.placemark.coordinate))
-                            panelExpanded = false
-                            editing = false
-                            restore(destination)
-                            if route == nil && network.online == true { navigate(to: destination) }
-                        }
+                    if query.isEmpty, panelExpanded, verticalSizeClass == .compact {
+                        compactHistory(
+                            resume: resumableDestination,
+                            destinations: destinations,
+                            height: height
+                        )
+                    } else if let entry = resumableDestination {
+                        Divider().padding(.bottom, 2)
+                        resumeTripRow(entry)
                     }
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message).font(.footnote) }
@@ -382,55 +467,105 @@ struct Explorer: View {
                                     }.buttonStyle(.plain).accessibilityIdentifier("search-result")
                                 }
                             }
-                        }.frame(maxHeight: max(80, height * 0.36))
+                        }.frame(maxHeight: max(verticalSizeClass == .compact ? 44 : 80, height * 0.36))
                     }
-                    if query.isEmpty && panelExpanded {
+                    if query.isEmpty && panelExpanded && verticalSizeClass != .compact {
                         Text("Histórico").font(.headline)
-                        if recent.isEmpty {
+                        if destinations.isEmpty {
                             Text("Nenhum destino no histórico.").foregroundStyle(.secondary)
                         } else {
                             List {
-                                ForEach(recent) { entry in
-                                    Button {
-                                        panelExpanded = false
-                                        open(entry)
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(entry.name)
-                                            let address = entry.details?.address ?? entry.point.coordinate.displayCoordinates
-                                            let summary = [entry.details?.categoryName, address].compactMap { $0 }
-                                            Text(summary.joined(separator: " · "))
-                                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                        }
-                                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                        .contentShape(Rectangle())
-                                    }.buttonStyle(.plain)
-                                    .accessibilityIdentifier("recent-destination")
-                                    .swipeActions(edge: .trailing) {
-                                        Button(role: .destructive) {
-                                            removeFromHistory(entry)
-                                        } label: {
-                                            Label("Apagar", systemImage: "trash")
-                                        }
-                                    }
-                                    .listRowBackground(Color.clear)
-                                }
+                                ForEach(destinations) { entry in historyRow(entry) }
                             }
                             .listStyle(.plain)
                             .scrollContentBackground(.hidden)
-                            .frame(height: min(CGFloat(recent.count) * 66, max(80, height * 0.36)))
+                            .frame(height: min(CGFloat(destinations.count) * 66, max(80, height * 0.36)))
                         }
                     }
                 }.padding(.horizontal, 14).padding(.bottom, 10)
             }
         }
         .padding(.horizontal, 6)
-        .background {
-            Color.clear.mapGlass(RoundedRectangle(cornerRadius: 30)).allowsHitTesting(false)
-        }
+        .mapGlass(RoundedRectangle(cornerRadius: 30), interactive: true)
         .onChange(of: editing) { focused in
             if focused && place == nil && route == nil { panelExpanded = true }
         }
+    }
+
+    private func resumeTripRow(_ entry: Destination) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Retomar viagem").font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 12) {
+                Text(entry.name)
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                goButton {
+                    cancelRouteRequest()
+                    clearPinAddress()
+                    let destination = entry.item
+                    selectedHistoryID = entry.id
+                    place = destination
+                    focusMap(.place(destination.placemark.coordinate))
+                    panelExpanded = false
+                    editing = false
+                    restore(destination)
+                    if route == nil && network.online == true { navigate(to: destination) }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Retomar viagem para " + entry.name)
+            }
+        }
+    }
+
+    private func compactHistory(resume: Destination?, destinations: [Destination], height: CGFloat) -> some View {
+        List {
+            if let resume {
+                VStack(alignment: .leading, spacing: 8) {
+                    Divider()
+                    resumeTripRow(resume)
+                }
+                .listRowBackground(Color.clear)
+            }
+            Text("Histórico").font(.headline).listRowBackground(Color.clear)
+            if destinations.isEmpty {
+                Text("Nenhum destino no histórico.")
+                    .foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(destinations) { entry in historyRow(entry) }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .frame(height: max(44, min(height * 0.64, height - mapControlSize - 26)))
+    }
+
+    private func historyRow(_ entry: Destination) -> some View {
+        Button {
+            panelExpanded = false
+            open(entry)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.name)
+                let address = entry.details?.address ?? entry.point.coordinate.displayCoordinates
+                let summary = [entry.details?.categoryName, address].compactMap { $0 }
+                Text(summary.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        .accessibilityIdentifier("recent-destination")
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                removeFromHistory(entry)
+            } label: {
+                Label("Apagar", systemImage: "trash")
+            }
+        }
+        .listRowBackground(Color.clear)
     }
 
     private var searchControls: some View {
@@ -444,11 +579,25 @@ struct Explorer: View {
                 }), prompt: Text("Buscar no mapa").foregroundColor(.white.opacity(0.95)))
                 .foregroundStyle(.white).focused($editing).submitLabel(.search).onSubmit { editing = false }
                 if !query.isEmpty {
-                    Button { query = ""; lookup(); editing = true } label: {
+                    Button {
+                        query = ""
+                        lookup()
+                        editing = true
+                    } label: {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                     }.accessibilityLabel("Limpar pesquisa")
                 }
-            }.padding(.horizontal, 16)
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, query.isEmpty ? 16 : 4)
+            .frame(minHeight: 44)
+            .background {
+                if panelExpanded {
+                    let shape = Capsule()
+                    shape.fill(.black.opacity(reduceTransparency ? 0.8 : 0.28))
+                        .overlay { shape.strokeBorder(.white.opacity(0.28), lineWidth: 1) }
+                }
+            }
             if panelExpanded {
                 Button {
                     editing = false
@@ -459,7 +608,10 @@ struct Explorer: View {
                     Image(systemName: "chevron.down").frame(width: 44, height: 44)
                 }.accessibilityLabel("Fechar busca")
             }
-        }.font(.title3).frame(minHeight: mapControlSize)
+        }
+        .font(.title3)
+        .frame(minHeight: mapControlSize)
+        .padding(.leading, panelExpanded ? 8 : 0)
     }
 
     private func tripFooter(_ trip: TripRoute, _ guide: Guidance) -> some View {
@@ -488,6 +640,7 @@ struct Explorer: View {
                     activeDestination = ""
                     voice.reset()
                     cancelTrafficETA()
+                    navigationNorthUp = false
                     route = nil
                     guidance = nil
                 } label: {
@@ -521,14 +674,15 @@ struct Explorer: View {
         let pin = MKMapItem(placemark: MKPlacemark(coordinate: point))
         pin.name = feature?.title ?? "Pino marcado"
         place = pin
-        focusMap(.place(point))
         if let feature {
+            visiblePOICoordinate = point
             MKMapItemRequest(mapFeatureAnnotation: feature).getMapItem { item, _ in
                 guard ticket == generation, place === pin, directions == nil, route == nil,
                       let item else { return }
                 place = item
             }
         } else {
+            focusMap(.place(point))
             let location = CLLocation(latitude: point.latitude, longitude: point.longitude)
             let service = CLGeocoder()
             geocoder = service
@@ -561,6 +715,7 @@ struct Explorer: View {
     }
 
     private func clearPinAddress() {
+        visiblePOICoordinate = nil
         selectedStyle = nil
         geocoder?.cancelGeocode()
         geocoder = nil
@@ -577,6 +732,7 @@ struct Explorer: View {
         search?.cancel()
         cancelRouteRequest()
         place = nil
+        navigationNorthUp = false
         route = nil
         guidance = nil
         results = []
@@ -585,7 +741,10 @@ struct Explorer: View {
         busy = !term.isEmpty
         waitingForSearch = false
         guard busy else { return }
-        if network.online == false { pauseSearch(); return }
+        if network.online == false {
+            pauseSearch()
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             guard ticket == generation else { return }
             let request = MKLocalSearch.Request()
@@ -597,7 +756,10 @@ struct Explorer: View {
             job.start { response, error in
                 guard ticket == generation else { return }
                 busy = false
-                if network.online == false || (error as? URLError)?.code == .notConnectedToInternet { pauseSearch(); return }
+                if network.online == false || (error as? URLError)?.code == .notConnectedToInternet {
+                    pauseSearch()
+                    return
+                }
                 results = response?.mapItems ?? []
                 if results.isEmpty {
                     message = error == nil || (error as? MKError)?.code == .placemarkNotFound
@@ -717,7 +879,10 @@ struct Explorer: View {
               abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return }
         guidance?.update(fix)
         if let guidance { voice.update(guidance) }
-        if guidance?.arrived == true { activeDestination = ""; cancelTrafficETA() }
+        if guidance?.arrived == true {
+            activeDestination = ""
+            cancelTrafficETA()
+        }
         guard guidance?.offRoute == true else {
             if directions != nil || !message.isEmpty { cancelRouteRequest() }
             refreshTrafficETA(to: destination)
@@ -934,18 +1099,22 @@ private struct Satellite: UIViewRepresentable {
     let route: TripRoute?
     let guidance: Guidance?
     let focus: MapFocusRequest.Target
+    let visiblePOICoordinate: CLLocationCoordinate2D?
+    let showsPerspective: Bool
 
     private static let navigationDistance: CLLocationDistance = 200
-    private static let navigationPitch: CGFloat = 60
+    private static let maximumNavigationDistance: CLLocationDistance = 300
+    private static let navigationPitch: CGFloat = 55
 
-    private static func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
-        MKMapCamera(lookingAtCenter: coordinate, fromDistance: navigationDistance,
-                    pitch: navigationPitch, heading: heading)
+    private func navigationCamera(at coordinate: CLLocationCoordinate2D, heading: CLLocationDirection) -> MKMapCamera {
+        MKMapCamera(lookingAtCenter: coordinate, fromDistance: Self.navigationDistance,
+                    pitch: showsPerspective ? Self.navigationPitch : 0, heading: heading)
     }
 
     let pinTitle: String?
     let showTrafficLayer: Bool
-    let northUp: Bool
+    let northReset: Int
+    let navigationNorthUp: Bool
     let attributionInset: CGFloat
     let onRecenterVisibility: (Bool) -> Void
     let onHeadingChange: (CLLocationDirection) -> Void
@@ -961,12 +1130,14 @@ private struct Satellite: UIViewRepresentable {
         var isFirstUpdate = true
         private var locationAnchor: CLLocation?
         var showingTraffic: Bool?
+        var showsPerspective = true
         var manuallyExploring = false
         var visibility = false
         var origin: CLLocationCoordinate2D?
         var onVisibility: ((Bool) -> Void)?
         var onHeadingChange: ((CLLocationDirection) -> Void)?
-        var northUp = false
+        var lastNorthReset: Int?
+        var navigationNorthUp = false
         private var reportedHeading: CLLocationDirection?
         var onAutomaticRecenter: (() -> Void)?
         private var automaticReturn: Task<Void, Never>?
@@ -975,32 +1146,211 @@ private struct Satellite: UIViewRepresentable {
         private var remainingLine: MKPolyline?
         private var travelledFraction: CGFloat = 0
         var guidance: Guidance?
-        private var lastNavigationFix: Date?
+        private struct NavigationPose {
+            let point: MKMapPoint
+            let heading: CLLocationDirection
+            let distance: CLLocationDistance
+        }
+
+        private var filteredSpeed: Double?
+        private var stoppedSince: Date?
+        private var lastNavigationFix: CLLocation?
         private var navigationHeading: CLLocationDirection?
+        private var navigationPose: NavigationPose?
+        private var transition: (from: NavigationPose, to: NavigationPose, start: CFTimeInterval, duration: TimeInterval)?
+        private weak var navigationMap: MKMapView?
+        private var navigationLink: CADisplayLink?
+        private var navigationFramingOffset: Double?
+        private var navigationFramingDistance: CLLocationDistance?
+        private var navigationViewport: CGRect = .null
+        private var navigationBottomInset: CGFloat = 0
+        var navigationControlsInset: CGFloat = 0
+        private var lastFramingSample: CFTimeInterval = 0
+        private var applyingNavigationPose = false
+        private var lastCompassUpdate: CFTimeInterval = 0
+        let navigationMarker: UIView = {
+            let marker = UIView(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
+            marker.backgroundColor = .systemBlue
+            marker.layer.cornerRadius = 10
+            marker.layer.borderColor = UIColor.white.cgColor
+            marker.layer.borderWidth = 2.5
+            marker.layer.shadowColor = UIColor.black.cgColor
+            marker.layer.shadowOpacity = 0.30
+            marker.layer.shadowRadius = 2
+            marker.layer.shadowOffset = CGSize(width: 0, height: 1)
+            marker.isUserInteractionEnabled = false
+            marker.isAccessibilityElement = true
+            marker.accessibilityLabel = "Sua localização"
+            marker.isHidden = true
+            return marker
+        }()
+
+        private var followedCoordinate: CLLocationCoordinate2D? {
+            guard following else { return nil }
+            return navigationPose?.point.coordinate
+        }
+
+        func updateNavigationMarker(on map: MKMapView) {
+            map.view(for: map.userLocation)?.alpha = route == nil ? 1 : 0
+            guard route != nil, let coordinate = followedCoordinate ?? map.userLocation.location?.coordinate,
+                  let host = navigationMarker.superview else {
+                navigationMarker.isHidden = true
+                return
+            }
+            positionNavigationMarker(at: map.convert(coordinate, toPointTo: host), in: host.bounds)
+        }
+
+        private func positionNavigationMarker(at point: CGPoint, in bounds: CGRect) {
+            if navigationMarker.center != point { navigationMarker.center = point }
+            let hidden = !bounds.contains(point)
+            if navigationMarker.isHidden != hidden { navigationMarker.isHidden = hidden }
+        }
+
+        func stopNavigationCamera() {
+            navigationLink?.invalidate()
+            navigationLink = nil
+            transition = nil
+        }
+
+        private func movementHeading(from previous: CLLocation?, to position: CLLocation) -> CLLocationDirection? {
+            if let course = position.reliableTravelCourse { return course }
+            guard let previous, position.timestamp.timeIntervalSince(previous.timestamp) <= 3,
+                  position.distance(from: previous) >= 2, position.speed < 0 || position.speed >= 1 else { return nil }
+            let start = MKMapPoint(previous.coordinate)
+            let end = MKMapPoint(position.coordinate)
+            let degrees = atan2(end.x - start.x, start.y - end.y) * 180 / .pi
+            return (degrees + 360).truncatingRemainder(dividingBy: 360)
+        }
+
+        private func showNavigationPose(_ pose: NavigationPose, on map: MKMapView) {
+            let camera = map.camera
+            let delta = abs((pose.heading - camera.heading + 540).truncatingRemainder(dividingBy: 360) - 180)
+            let pitch = showsPerspective ? Satellite.navigationPitch : 0
+            let needsCameraUpdate = delta >= 0.75 || abs(camera.pitch - pitch) > 0.5 ||
+                abs(camera.centerCoordinateDistance - pose.distance) >= 0.5
+            camera.centerCoordinate = pose.point.coordinate
+            camera.pitch = pitch
+            camera.centerCoordinateDistance = pose.distance
+            camera.heading = pose.heading
+            frameLocation(camera, on: map)
+            applyingNavigationPose = true
+            defer { applyingNavigationPose = false }
+            if needsCameraUpdate {
+                map.setCamera(camera, animated: false)
+            } else {
+                map.setCenter(camera.centerCoordinate, animated: false)
+            }
+            navigationPose = pose
+            if needsCameraUpdate { reportHeading(camera.heading, throttled: true) }
+
+            guard let host = navigationMarker.superview else { return }
+            let coordinate = pose.point.coordinate
+            let dot = map.convert(coordinate, toPointTo: host)
+            let viewport = host.bounds.inset(by: UIEdgeInsets(top: 16, left: 12,
+                                                             bottom: navigationControlsInset + 12, right: 12))
+            guard !viewport.isEmpty else {
+                positionNavigationMarker(at: dot, in: host.bounds)
+                return
+            }
+            let offset = navigationFramingOffset ?? 0
+            guard viewport.contains(dot) else {
+                // Recover the framing using the same position as the marker.
+                navigationFramingOffset = offset * 0.6
+                map.setCenter(coordinate, animated: false)
+                positionNavigationMarker(at: map.convert(coordinate, toPointTo: host), in: host.bounds)
+                return
+            }
+
+            positionNavigationMarker(at: dot, in: host.bounds)
+            let now = CACurrentMediaTime()
+            guard now - lastFramingSample >= 0.25 else { return }
+            lastFramingSample = now
+            let error = userScreenPoint(in: map).y - dot.y
+            if abs(error) > 18 {
+                let distance = camera.centerCoordinateDistance
+                let correction = max(-1.5, min(1.5, Double(error / viewport.height) * distance * 0.18))
+                navigationFramingOffset = max(0, min(distance * 0.28, offset + correction))
+            }
+        }
+
+        @objc private func animateNavigationCamera(_ link: CADisplayLink) {
+            guard let map = navigationMap, following, !touchingMap, route != nil, let transition else {
+                stopNavigationCamera()
+                return
+            }
+            let fraction = min(1, max(0, (link.targetTimestamp - transition.start) / transition.duration))
+            let from = transition.from
+            let to = transition.to
+            let world = MKMapRect.world.size.width
+            let dx = (to.point.x - from.point.x + world * 1.5).truncatingRemainder(dividingBy: world) - world / 2
+            let x = (from.point.x + dx * fraction + world).truncatingRemainder(dividingBy: world)
+            let y = from.point.y + (to.point.y - from.point.y) * fraction
+            let angle = (to.heading - from.heading + 540).truncatingRemainder(dividingBy: 360) - 180
+            let heading = (from.heading + angle * fraction + 360).truncatingRemainder(dividingBy: 360)
+            let distance = from.distance + (to.distance - from.distance) * fraction
+            showNavigationPose(NavigationPose(point: MKMapPoint(x: x, y: y), heading: heading, distance: distance), on: map)
+            if fraction >= 1 {
+                reportHeading(map.camera.heading)
+                stopNavigationCamera()
+            }
+        }
+
+        func updatePerspectiveFraming(on map: MKMapView) {
+            navigationFramingOffset = nil
+            if following, route != nil, let navigationPose {
+                showNavigationPose(navigationPose, on: map)
+            }
+        }
+
+        func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
+            guard route != nil, following, !touchingMap, !mapView.bounds.isEmpty,
+                  navigationViewport != mapView.bounds || navigationFramingOffset == nil else { return }
+            if let navigationPose {
+                showNavigationPose(navigationPose, on: mapView)
+            } else {
+                updateNavigationCamera(on: mapView)
+            }
+        }
 
         private func userScreenPoint(in map: MKMapView) -> CGPoint {
-            let lowerLimit = map.bounds.maxY - map.layoutMargins.bottom - 12
-            let y = max(map.bounds.midY, min(map.bounds.minY + map.bounds.height * 0.8, lowerLimit))
+            let inset = route == nil ? map.layoutMargins.bottom : navigationControlsInset
+            let lowerLimit = map.bounds.maxY - inset - 12
+            let fraction: CGFloat = route == nil ? 0.8 : 0.75
+            let y = max(map.bounds.midY, min(map.bounds.minY + map.bounds.height * fraction, lowerLimit))
             return CGPoint(x: map.bounds.midX, y: y)
         }
 
         private func frameLocation(_ camera: MKMapCamera, on map: MKMapView) {
-            if northUp { camera.heading = 0 }
             guard !map.bounds.isEmpty else { return }
 
             let distance = camera.centerCoordinateDistance
-            let currentCamera = map.camera
-            let screenCenter = map.convert(currentCamera.centerCoordinate, toPointTo: map)
-            let lowerPoint = CGPoint(x: screenCenter.x, y: userScreenPoint(in: map).y)
-            var offset = distance * 0.34
-            if map.bounds.contains(screenCenter), map.bounds.contains(lowerPoint), lowerPoint.y > screenCenter.y,
-               abs(currentCamera.centerCoordinateDistance - distance) < distance * 0.1,
-               abs(currentCamera.pitch - camera.pitch) < 3 {
-                let targetBelowCenter = map.convert(lowerPoint, toCoordinateFrom: map)
-                if CLLocationCoordinate2DIsValid(targetBelowCenter) {
-                    let projected = MKMapPoint(currentCamera.centerCoordinate).distance(to: MKMapPoint(targetBelowCenter))
-                    if (distance * 0.04...distance * 0.7).contains(projected) { offset = projected }
+            if navigationViewport != map.bounds || abs(navigationBottomInset - navigationControlsInset) > 1 {
+                navigationViewport = map.bounds
+                navigationBottomInset = navigationControlsInset
+                navigationFramingOffset = nil
+            }
+            if let offset = navigationFramingOffset, let previousDistance = navigationFramingDistance, previousDistance > 0 {
+                navigationFramingOffset = offset * distance / previousDistance
+            }
+            var offset = route == nil ? distance * 0.34 : navigationFramingOffset ?? distance * 0.15
+            if route == nil || navigationFramingOffset == nil {
+                let currentCamera = map.camera
+                let screenCenter = map.convert(currentCamera.centerCoordinate, toPointTo: map)
+                let lowerPoint = userScreenPoint(in: map)
+                if map.bounds.contains(screenCenter), map.bounds.contains(lowerPoint), lowerPoint.y > screenCenter.y,
+                   abs(currentCamera.centerCoordinateDistance - distance) < distance * 0.15,
+                   abs(currentCamera.pitch - camera.pitch) < 6 {
+                    let targetBelowCenter = map.convert(lowerPoint, toCoordinateFrom: map)
+                    if CLLocationCoordinate2DIsValid(targetBelowCenter) {
+                        let projected = MKMapPoint(currentCamera.centerCoordinate).distance(to: MKMapPoint(targetBelowCenter))
+                        let maxOffset = distance * (route == nil ? 0.7 : 0.28)
+                        if (distance * 0.04...maxOffset).contains(projected) { offset = projected }
+                    }
                 }
+            }
+            if route != nil {
+                navigationFramingOffset = offset
+                navigationFramingDistance = distance
             }
             let target = camera.centerCoordinate
             let point = MKMapPoint(target)
@@ -1020,6 +1370,35 @@ private struct Satellite: UIViewRepresentable {
             locationAnchor = CLLocation(latitude: target.latitude, longitude: target.longitude)
         }
 
+        func resetNorth(on map: MKMapView) {
+            stopNavigationCamera()
+            let camera = map.camera
+            camera.heading = 0
+            if following, let target = locationAnchor?.coordinate {
+                camera.centerCoordinate = target
+                frameLocation(camera, on: map)
+            }
+            navigationHeading = 0
+            if let navigationPose {
+                self.navigationPose = NavigationPose(point: navigationPose.point, heading: 0, distance: navigationPose.distance)
+            }
+            map.setCamera(camera, animated: true)
+        }
+
+        func updateNavigationOrientation(on map: MKMapView) {
+            let heading = navigationNorthUp ? 0 : (navigationHeading ?? map.camera.heading)
+            guard following, let pose = navigationPose else {
+                let camera = map.camera
+                camera.heading = heading
+                map.setCamera(camera, animated: true)
+                return
+            }
+
+            let target = NavigationPose(point: transition?.to.point ?? pose.point, heading: heading,
+                                        distance: transition?.to.distance ?? pose.distance)
+            animateNavigationCamera(on: map, from: pose, to: target, duration: 0.35)
+        }
+
         func followLocation(on map: MKMapView, to camera: MKMapCamera) {
             guard !touchingMap else { return }
             let point = camera.centerCoordinate
@@ -1032,44 +1411,98 @@ private struct Satellite: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
             updateNavigationCamera(on: mapView)
+            updateNavigationMarker(on: mapView)
         }
 
         func updateNavigationCamera(on map: MKMapView) {
-            guard !isFirstUpdate, following, !touchingMap, route != nil else { return }
+            guard !isFirstUpdate, following, !touchingMap, route != nil, !map.bounds.isEmpty else { return }
             guard let position = map.userLocation.location,
                   (0...45).contains(position.horizontalAccuracy),
                   abs(position.timestamp.timeIntervalSinceNow) < 5,
-                  lastNavigationFix.map({ position.timestamp > $0 }) ?? true else { return }
-            lastNavigationFix = position.timestamp
+                  lastNavigationFix.map({ position.timestamp > $0.timestamp }) ?? true else { return }
+            let previous = lastNavigationFix
+            lastNavigationFix = position
+            let course = movementHeading(from: previous, to: position)
+            var point = MKMapPoint(position.coordinate)
+            var heading = course ?? navigationHeading ?? map.camera.heading
 
-            var target = position.coordinate
-            var heading = position.reliableTravelCourse ?? navigationHeading ?? map.camera.heading
             if let guidance, let progress = guidance.cameraProgress,
                abs(progress.timestamp.timeIntervalSince(position.timestamp)) <= 1.5,
                let pose = guidance.cameraPose(at: progress.distance) {
-                let gpsPoint = MKMapPoint(position.coordinate)
                 let routePoint = MKMapPoint(pose.coordinate)
-                let bearing = (position.reliableTravelCourse ?? pose.heading) * .pi / 180
-                let forward = (routePoint.x - gpsPoint.x) * sin(bearing) -
-                              (routePoint.y - gpsPoint.y) * cos(bearing)
-                if gpsPoint.distance(to: routePoint) <= 8,
-                   forward <= MKMapPointsPerMeterAtLatitude(position.coordinate.latitude) {
-                    target = pose.coordinate
-                    heading = position.reliableTravelCourse ?? pose.heading
+                if point.distance(to: routePoint) <= 8 {
+                    heading = course ?? navigationHeading ?? pose.heading
+                    let bearing = heading * .pi / 180
+                    let sideways = (routePoint.x - point.x) * cos(bearing) +
+                                   (routePoint.y - point.y) * sin(bearing)
+                    point.x += sideways * cos(bearing)
+                    point.y += sideways * sin(bearing)
                 }
             }
 
-            if northUp { heading = 0 }
-            let center = CLLocation(latitude: target.latitude, longitude: target.longitude)
-            let moved = locationAnchor.map { center.distance(from: $0) >= 0.75 } ?? true
-            let delta = abs((heading - (navigationHeading ?? map.camera.heading))
-                .truncatingRemainder(dividingBy: 360))
-            guard moved || min(delta, 360 - delta) >= 5 else { return }
-            locationAnchor = center
+            let interval = previous.map { position.timestamp.timeIntervalSince($0.timestamp) } ?? 0
+            let duration = max(0.15, min(1, interval))
+            let currentDistance = navigationPose?.distance ?? Satellite.navigationDistance
+            let desiredDistance = desiredNavigationDistance(at: position, interval: interval)
+            let distanceChange = desiredDistance - currentDistance
+            let distance = currentDistance + max(-20 * duration, min(45 * duration, distanceChange))
+            let target = NavigationPose(point: point, heading: navigationNorthUp ? 0 : heading,
+                                        distance: distance)
             navigationHeading = heading
-            let camera = Satellite.navigationCamera(at: target, heading: heading)
-            frameLocation(camera, on: map)
-            map.setCamera(camera, animated: true)
+            locationAnchor = CLLocation(latitude: position.coordinate.latitude, longitude: position.coordinate.longitude)
+            guard let from = navigationPose, previous != nil else {
+                showNavigationPose(target, on: map)
+                return
+            }
+            let angle = abs((target.heading - from.heading + 540).truncatingRemainder(dividingBy: 360) - 180)
+            guard from.point.distance(to: point) >= 0.35 || angle >= 1 || abs(distance - from.distance) >= 0.5 else { return }
+            if from.point.distance(to: point) > 65 {
+                stopNavigationCamera()
+                showNavigationPose(target, on: map)
+                return
+            }
+
+            animateNavigationCamera(on: map, from: from, to: target, duration: duration)
+        }
+
+        private func desiredNavigationDistance(at position: CLLocation, interval: TimeInterval) -> CLLocationDistance {
+            if position.speed >= 0 {
+                let sample = min(80, position.speed * 3.6)
+                if sample < 5 {
+                    if stoppedSince == nil { stoppedSince = position.timestamp }
+                } else {
+                    stoppedSince = nil
+                }
+                let briefStop = stoppedSince.map { position.timestamp.timeIntervalSince($0) < 4 } ?? false
+                if let filteredSpeed {
+                    if !briefStop {
+                        let weight = 1 - exp(-min(2, interval) / 1.5)
+                        self.filteredSpeed = filteredSpeed + (sample - filteredSpeed) * weight
+                    }
+                } else {
+                    filteredSpeed = sample
+                }
+            }
+
+            let speed = filteredSpeed ?? 0
+            let distance = Satellite.navigationDistance + 30 * max(0, min(1, (speed - 40) / 20))
+                + 70 * max(0, min(1, (speed - 60) / 20))
+            guard let guidance, let progress = guidance.cameraProgress,
+                  abs(progress.timestamp.timeIntervalSince(position.timestamp)) <= 3 else { return distance }
+            return max(distance, Satellite.navigationDistance
+                       + (Satellite.maximumNavigationDistance - Satellite.navigationDistance) * guidance.maneuverFraming)
+        }
+
+        private func animateNavigationCamera(on map: MKMapView, from: NavigationPose, to target: NavigationPose,
+                                             duration: TimeInterval) {
+            transition = (from, target, CACurrentMediaTime(), duration)
+            navigationMap = map
+            if navigationLink == nil {
+                let link = CADisplayLink(target: self, selector: #selector(animateNavigationCamera(_:)))
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                link.add(to: .main, forMode: .common)
+                navigationLink = link
+            }
         }
 
         func observeTouch(in map: MKMapView, touching: Bool, moved: Bool) {
@@ -1078,9 +1511,11 @@ private struct Satellite: UIViewRepresentable {
             automaticReturn = nil
 
             if touching {
+                stopNavigationCamera()
                 if moved && !manuallyExploring {
                     following = false
                     manuallyExploring = true
+                    if route != nil { updateNavigationMarker(on: map) }
                     updateVisibility(map)
                 }
             } else if manuallyExploring {
@@ -1094,6 +1529,7 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func disconnect() {
+            stopNavigationCamera()
             automaticReturn?.cancel()
             automaticReturn = nil
             onVisibility = nil
@@ -1122,15 +1558,26 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
-            let heading = mapView.camera.heading
-            if reportedHeading != heading {
+            guard !applyingNavigationPose else { return }
+            if route != nil { updateNavigationMarker(on: mapView) }
+            reportHeading(mapView.camera.heading)
+            updateVisibility(mapView)
+        }
+
+        private func reportHeading(_ heading: CLLocationDirection, throttled: Bool = false) {
+            let now = CACurrentMediaTime()
+            guard !throttled || now - lastCompassUpdate >= 0.1 else { return }
+            let delta = reportedHeading.map {
+                abs((heading - $0 + 540).truncatingRemainder(dividingBy: 360) - 180)
+            }
+            if delta.map({ $0 >= 1 }) ?? true {
+                lastCompassUpdate = now
                 reportedHeading = heading
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.reportedHeading == heading else { return }
                     self.onHeadingChange?(heading)
                 }
             }
-            updateVisibility(mapView)
         }
 
 
@@ -1184,14 +1631,26 @@ private struct Satellite: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    static func dismantleUIView(_ map: MKMapView, coordinator: Coordinator) {
+    static func dismantleUIView(_ host: UIView, coordinator: Coordinator) {
         coordinator.disconnect()
-        map.delegate = nil
+        (host.subviews.first as? MKMapView)?.delegate = nil
     }
 
-    func makeUIView(context: Context) -> MKMapView {
+    func makeUIView(context: Context) -> UIView {
+        let host = UIView()
         let map = MKMapView()
+        map.translatesAutoresizingMaskIntoConstraints = false
+        map.insetsLayoutMarginsFromSafeArea = false
+        host.addSubview(map)
+        host.addSubview(context.coordinator.navigationMarker)
+        NSLayoutConstraint.activate([
+            map.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            map.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            map.topAnchor.constraint(equalTo: host.topAnchor),
+            map.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+        ])
         updateMapStyle(map, state: context.coordinator)
+        map.showsCompass = false
         map.showsUserLocation = true
         let touchObserver = MapTouchObserver(target: nil, action: nil)
         touchObserver.cancelsTouchesInView = false
@@ -1207,25 +1666,37 @@ private struct Satellite: UIViewRepresentable {
         map.addGestureRecognizer(UILongPressGestureRecognizer(target: context.coordinator,
             action: #selector(Coordinator.dropPin(_:))))
         map.camera = requestedCamera()
-        return map
+        return host
     }
 
     private func updateMapStyle(_ map: MKMapView, state: Coordinator) {
-        guard state.showingTraffic != showTrafficLayer else { return }
+        let trafficChanged = state.showingTraffic != showTrafficLayer
+        let perspectiveChanged = state.showsPerspective != showsPerspective
+        guard trafficChanged || perspectiveChanged else { return }
         let previousCamera = map.camera
-        if showTrafficLayer {
-            let configuration = MKHybridMapConfiguration(elevationStyle: .realistic)
-            configuration.showsTraffic = true
-            map.preferredConfiguration = configuration
-        } else {
-            map.mapType = .hybridFlyover
+        state.showsPerspective = showsPerspective
+        map.isPitchEnabled = showsPerspective
+        if trafficChanged {
+            if showTrafficLayer {
+                let configuration = MKHybridMapConfiguration(elevationStyle: .realistic)
+                configuration.showsTraffic = true
+                map.preferredConfiguration = configuration
+            } else {
+                map.mapType = .hybridFlyover
+            }
         }
-        if state.showingTraffic != nil { map.setCamera(previousCamera, animated: false) }
+        if state.showingTraffic != nil {
+            if perspectiveChanged {
+                previousCamera.pitch = showsPerspective ? Self.navigationPitch : 0
+            }
+            map.setCamera(previousCamera, animated: false)
+        }
         state.showingTraffic = showTrafficLayer
+        if perspectiveChanged { state.updatePerspectiveFraming(on: map) }
     }
 
-    private func camera(at point: CLLocationCoordinate2D) -> MKMapCamera {
-        MKMapCamera(lookingAtCenter: point, fromDistance: 750, pitch: 55, heading: 0)
+    private func camera(at point: CLLocationCoordinate2D, distance: CLLocationDistance = 750) -> MKMapCamera {
+        MKMapCamera(lookingAtCenter: point, fromDistance: distance, pitch: showsPerspective ? Self.navigationPitch : 0, heading: 0)
     }
 
     private func requestedCamera() -> MKMapCamera {
@@ -1237,26 +1708,32 @@ private struct Satellite: UIViewRepresentable {
             } else {
                 routeHeading = nil
             }
-            return Self.navigationCamera(at: origin, heading: location.reliableTravelCourse ?? routeHeading ?? 0)
+            let heading = navigationNorthUp ? 0 : (location.reliableTravelCourse ?? routeHeading ?? 0)
+            return navigationCamera(at: origin, heading: heading)
         }
-        return camera(at: origin)
+        return camera(at: origin, distance: 450)
     }
 
-    func updateUIView(_ map: MKMapView, context: Context) {
+    func updateUIView(_ host: UIView, context: Context) {
+        guard let map = host.subviews.first as? MKMapView else { return }
         let state = context.coordinator
+        let navigationOrientationChanged = state.navigationNorthUp != navigationNorthUp
+        state.navigationNorthUp = navigationNorthUp
         updateMapStyle(map, state: state)
-        let marginsChanged = abs(map.layoutMargins.bottom - attributionInset) > 1
+        let bottomInset = attributionInset
+        state.navigationControlsInset = attributionInset
+        // Changing MapKit's margins can shift the camera even without a camera request.
+        let marginsChanged = visiblePOICoordinate == nil && abs(map.layoutMargins.bottom - bottomInset) > 1
         if marginsChanged {
             var margins = map.layoutMargins
-            margins.bottom = attributionInset
+            margins.bottom = bottomInset
             map.layoutMargins = margins
             map.layoutIfNeeded()
         }
         state.onVisibility = onRecenterVisibility
         state.onHeadingChange = onHeadingChange
-        let northModeChanged = state.northUp != northUp
-        state.northUp = northUp
-        if map.isRotateEnabled == northUp { map.isRotateEnabled = !northUp }
+        let shouldResetNorth = state.lastNorthReset.map { $0 != northReset } ?? false
+        state.lastNorthReset = northReset
         state.onAutomaticRecenter = onAutomaticRecenter
         state.origin = origin
         state.guidance = guidance
@@ -1272,7 +1749,7 @@ private struct Satellite: UIViewRepresentable {
             state.pin = nil
             if let place {
                 let pin = MKPointAnnotation()
-                pin.coordinate = focus.placeCoordinate ?? place.placemark.coordinate
+                pin.coordinate = visiblePOICoordinate ?? focus.placeCoordinate ?? place.placemark.coordinate
                 pin.title = place.name
                 state.pin = pin
                 map.addAnnotation(pin)
@@ -1283,9 +1760,13 @@ private struct Satellite: UIViewRepresentable {
         }
         let firstUpdate = state.isFirstUpdate
         let endingNavigation = state.route != nil && route == nil
-        if endingNavigation { state.following = false }
+        if endingNavigation {
+            state.following = false
+            state.stopNavigationCamera()
+        }
         if state.route !== route {
             state.route = route
+            state.updateNavigationMarker(on: map)
             state.replaceRouteLines(on: map, with: route, fraction: guidance?.travelledFraction ?? 0)
         }
         state.updateRouteProgress(on: map, fraction: guidance?.travelledFraction ?? 0)
@@ -1299,23 +1780,18 @@ private struct Satellite: UIViewRepresentable {
         } else if changedTarget && route == nil && place == nil {
             state.following = true
             state.manuallyExploring = false
-            state.anchorCamera(on: map, to: camera(at: origin))
+            state.anchorCamera(on: map, to: camera(at: origin, distance: 450))
         } else if marginsChanged, route == nil, place != nil, !state.manuallyExploring,
                   let target = focus.placeCoordinate,
                   MKMapPoint(map.camera.centerCoordinate).distance(to: MKMapPoint(target)) > 1 {
             map.setCenter(target, animated: false)
         }
 
-        if !firstUpdate, northModeChanged {
-            if state.following {
-                state.anchorCamera(on: map, to: requestedCamera())
-            } else if northUp {
-                let camera = map.camera
-                camera.heading = 0
-                map.setCamera(camera, animated: true)
-            }
-        }
-        if !firstUpdate, state.following {
+        if shouldResetNorth {
+            state.resetNorth(on: map)
+        } else if !firstUpdate, navigationOrientationChanged, route != nil {
+            state.updateNavigationOrientation(on: map)
+        } else if !firstUpdate, state.following, visiblePOICoordinate == nil {
             if route != nil {
                 state.updateNavigationCamera(on: map)
             } else {
@@ -1381,7 +1857,8 @@ private struct Guidance {
         let length: Double
     }
     private var segments: [Segment] = []
-    private var maneuvers: [(start: Double, instruction: String)] = []
+    private var maneuvers: [(position: Double, instruction: String, symbol: String)] = []
+    private var framingManeuvers: [Double] = []
     private var length = 0.0
     private var progress = 0.0
     private var lastFix: CLLocation?
@@ -1393,18 +1870,27 @@ private struct Guidance {
 
     init(route: TripRoute) {
         for step in route.steps {
-            if !step.instructions.isEmpty {
-                maneuvers.append((length, step.instructions))
-            }
             let line = step.polyline
-            guard line.pointCount > 1 else { continue }
-            let points = line.points()
-            for index in 1..<line.pointCount {
-                let a = points[index - 1], b = points[index]
-                let distance = a.distance(to: b)
-                guard distance > 0 else { continue }
-                segments.append(Segment(a: a, b: b, start: length, length: distance))
-                length += distance
+            if line.pointCount > 1 {
+                let points = line.points()
+                for index in 1..<line.pointCount {
+                    let a = points[index - 1], b = points[index]
+                    let distance = a.distance(to: b)
+                    guard distance > 0 else { continue }
+                    segments.append(Segment(a: a, b: b, start: length, length: distance))
+                    length += distance
+                }
+            }
+
+            // The maneuver describes what to do at the end of this approach.
+            guard !step.instructions.isEmpty, line.pointCount > 0 else { continue }
+            let symbol = Self.maneuverSymbol(for: step.instructions)
+            maneuvers.append((length, step.instructions, symbol))
+            switch symbol {
+            case "arrow.turn.up.right", "arrow.turn.up.left", "arrow.triangle.2.circlepath", "arrow.uturn.down":
+                framingManeuvers.append(length)
+            default:
+                break
             }
         }
     }
@@ -1478,14 +1964,18 @@ private struct Guidance {
         return (point.coordinate, degrees < 0 ? 360 + degrees : degrees)
     }
 
-    private var next: (start: Double, instruction: String)? {
-        maneuvers.first { $0.start > progress + 4 && $0.start < length - 2 }
+    private var next: (position: Double, instruction: String, symbol: String)? {
+        // Keep the current instruction through the junction instead of advancing on approach.
+        maneuvers.first { $0.position + 3 >= progress }
     }
     var maneuverSymbol: String {
         if arrived { return "flag.checkered" }
         if offRoute { return "location.slash" }
-        guard let next else { return "flag.checkered" }
-        let text = next.instruction.folding(options: [.caseInsensitive, .diacriticInsensitive],
+        return next?.symbol ?? "flag.checkered"
+    }
+
+    private static func maneuverSymbol(for instruction: String) -> String {
+        let text = instruction.folding(options: [.caseInsensitive, .diacriticInsensitive],
                                             locale: Locale(identifier: "pt_BR")).lowercased()
         if text.contains("rotatoria") || text.contains("rotunda") || text.contains("roundabout") {
             return "arrow.triangle.2.circlepath"
@@ -1508,8 +1998,14 @@ private struct Guidance {
         return "signpost.right"
     }
 
-    var upcomingStart: Double { next?.start ?? length }
-    var metersToInstruction: Double { max(0, upcomingStart - progress) }
+    var maneuverFraming: Double {
+        guard !arrived, !offRoute, let maneuver = framingManeuvers.first(where: { $0 >= progress - 20 }),
+              maneuver < length - 2 else { return 0 }
+        return max(0, min(1, (150 - (maneuver - progress)) / 90))
+    }
+
+    var upcomingManeuverPosition: Double { next?.position ?? length }
+    var metersToInstruction: Double { max(0, upcomingManeuverPosition - progress) }
 
     var instruction: String {
         if arrived { return "Você chegou ao destino" }
@@ -1519,27 +2015,36 @@ private struct Guidance {
     }
     var remaining: Double { arrived ? 0 : max(0, length - progress) }
     var remainingDistanceLabel: String {
-        if remaining >= 1000 { return "\(Int(remaining / 1000)) km" }
-        if remaining == 0 { return "0 m" }
-        let step = remaining < 100 ? 50 : 100
-        let meters = max(step, Int((remaining / Double(step)).rounded()) * step)
-        return meters == 1000 ? "1 km" : "\(meters) m"
+        let meters = Self.roundedDistance(remaining)
+        return Self.distanceText(remaining > 0 ? max(50, meters) : 0)
     }
     func estimatedTravelTime(for route: TripRoute) -> TimeInterval {
         length > 0 ? route.expectedTravelTime * remaining / length : 0
     }
 
+    private static func roundedDistance(_ distance: Double) -> Int {
+        if distance >= 2000 { return Int(distance / 1000) * 1000 }
+        let step = distance >= 100 ? 100 : 50
+        return Int((distance / Double(step)).rounded()) * step
+    }
+
+    private static func distanceText(_ meters: Int) -> String {
+        guard meters >= 1000 else { return "\(meters) m" }
+        let km = meters / 1000
+        let tenths = (meters % 1000) / 100
+        return tenths == 0 ? "\(km) km" : "\(km),\(tenths) km"
+    }
+
+    var instructionIsNow: Bool { Self.roundedDistance(metersToInstruction) == 0 }
+
     func maneuverDistance(spoken: Bool) -> String {
-        let distance = metersToInstruction
-        let step = distance >= 1000 ? 1000 : (distance >= 100 ? 100 : 50)
-        let meters = Int((distance / Double(step)).rounded()) * step
+        let meters = Self.roundedDistance(metersToInstruction)
         if meters == 0 { return "Agora" }
-        if meters >= 1000 {
-            let km = meters / 1000
-            if !spoken { return "Em \(km) km" }
-            return km == 1 ? "Em um quilômetro" : "Em \(km) quilômetros"
-        }
-        return spoken ? "Em \(meters) metros" : "Em \(meters) m"
+        if !spoken { return Self.distanceText(meters) }
+        if meters < 1000 { return "Em \(meters) metros" }
+        if meters == 1000 { return "Em um quilômetro" }
+        if meters < 2000 { return "Em um quilômetro e \(meters - 1000) metros" }
+        return "Em \(meters / 1000) quilômetros"
     }
 
     var distanceLabel: String {
@@ -1762,13 +2267,13 @@ private final class NavigationVoice: ObservableObject {
             }
             return
         }
-        if announcedDeviation || maneuver != guide.upcomingStart {
+        if announcedDeviation || maneuver != guide.upcomingManeuverPosition {
             announcedDeviation = false
-            maneuver = guide.upcomingStart
+            maneuver = guide.upcomingManeuverPosition
             nearestStage = -1
         }
         let distance = guide.metersToInstruction
-        let stage = distance <= 35 ? 2 : (distance <= 200 ? 1 : 0)
+        let stage = guide.instructionIsNow ? 3 : (distance <= 35 ? 2 : (distance <= 200 ? 1 : 0))
         guard stage > nearestStage else { return }
         nearestStage = stage
         let cue = guide.maneuverDistance(spoken: true) + ", "
@@ -1811,6 +2316,12 @@ private struct NavigationSettings: View {
                             Text(voice.name).tag(voice.identifier)
                         }
                     }.disabled(!enabled)
+                }
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Text("Versão \(version)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
                 }
             }
             .navigationTitle("Configurações")

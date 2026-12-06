@@ -1,0 +1,31 @@
+workflows:
+  teste-camera:
+    name: Overlane para iPhone
+    instance_type: mac_mini_m2
+    max_build_duration: 20
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: development
+        bundle_identifier: app.topaz5224.elephant1433
+    scripts:
+      - name: Gerar projeto e aplicar assinatura
+        script: |
+          set -eu
+          command -v xcodegen >/dev/null || brew install xcodegen
+          sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER: com\.pedro\.MapApp/PRODUCT_BUNDLE_IDENTIFIER: app.topaz5224.elephant1433/' project.yml
+          xcodegen generate
+          xcode-project use-profiles
+      - name: Compilar e exportar IPA
+        script: |
+          set -eu
+          xcode-project build-ipa --project MapApp.xcodeproj --scheme MapApp
+          shopt -s nullglob
+          ipas=(build/ios/ipa/*.ipa)
+          test "${#ipas[@]}" -eq 1
+          unzip -tq "${ipas[0]}"
+          unzip -Z1 "${ipas[0]}" | grep -E '^Payload/[^/]+[.]app/_CodeSignature/CodeResources$'
+          mkdir -p dist
+          cp "${ipas[0]}" dist/Overlane.ipa
+    artifacts:
+      - dist/Overlane.ipa
