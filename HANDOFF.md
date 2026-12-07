@@ -4,7 +4,8 @@
 - **Linha estável de referência** `1.0.10` (build `10`, commit `ae2c46f929ae50f5fb09c0880779b5f55ca17aef`). Esse commit está no histórico da `main` e é o alvo confirmado da tag [`v1.0.10`](https://github.com/z9hznzgzzt-cyber/MapApp/tree/v1.0.10).
 - **Última build arquivada** `14` (`1.1.0`). O commit `911719f6d67c58c01e70e2df1ef7ed0649911d2d` foi preservado em [`arquivo/build-1.1.0-14`](https://github.com/z9hznzgzzt-cyber/MapApp/tree/arquivo/build-1.1.0-14).
 - **Build reservada no código (`overlane-1.1`):** `15` (`1.1.0`, commit [`d969d02`](https://github.com/z9hznzgzzt-cyber/MapApp/commit/d969d02018238b31d8885c3ccdb779a00919c668) — aguardando compilação via GitHub Actions, Codemagic ou Xcode e teste em movimento no iPhone).
-- **Próxima build prevista** `16`, sujeita à conferência antes de compilar. A `overlane-1.11` ainda está com `CURRENT_PROJECT_VERSION: "10"` no último registro.
+- **Build reservada para `overlane-1.11`:** `16` (`1.11.0`, design), para gerar o IPA no GitHub Actions.
+- **Próxima build prevista** `17`, sujeita à conferência antes de compilar.
 - A validação da infraestrutura foi informada pelo usuário. A validação da câmera da build 15 em movimento no iPhone segue pendente (o teste em campo da build 14 motivou os ajustes da build 15).
 
 ## Auditoria das 18 branches temporárias
@@ -25,7 +26,7 @@ Comparadas com `main`, `overlane-1.1` e `overlane-1.11`. Nenhum PR aberto no mom
 
 ## Próximos passos
 
-- Confirmar o número da próxima build antes de compilar nas branches oficiais (`15` já reservada para `overlane-1.1`; próxima livre: `16`).
+- Confirmar o número da próxima build antes de compilar nas branches oficiais (`15` para `overlane-1.1`, `16` para `overlane-1.11`; próxima prevista: `17`).
 - Compilar a build 15 na `overlane-1.1` e validar em movimento no iPhone antes de integrar a `1.1` à `1.11`.
 
 ## Últimas passagens de bastão
