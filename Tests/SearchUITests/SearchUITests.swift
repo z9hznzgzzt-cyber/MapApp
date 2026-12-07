@@ -78,6 +78,44 @@ final class SearchUITests: XCTestCase {
         XCTAssertTrue(open.waitForExistence(timeout: 5))
     }
 
+    func testPlaceDetailPanelCompactAndExpanded() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-hasCompletedIntroduction", "YES", "-AppleLanguages", "(pt-BR)",
+                               "-AppleLocale", "pt_BR"]
+        app.launch()
+
+        let open = app.buttons["open-map-search"]
+        XCTAssertTrue(open.waitForExistence(timeout: 35))
+
+        let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+        target.press(forDuration: 1.0)
+
+        let goButton = app.buttons["place-go-button"]
+        let closeButton = app.buttons["place-close-button"]
+        let moreInfo = app.buttons["place-more-info-button"]
+        XCTAssertTrue(goButton.waitForExistence(timeout: 15))
+        XCTAssertTrue(goButton.isHittable)
+        XCTAssertTrue(closeButton.isHittable)
+        XCTAssertTrue(moreInfo.waitForExistence(timeout: 5))
+        XCTAssertTrue(moreInfo.isHittable)
+        capture("poi-compacto")
+
+        moreInfo.tap()
+        let lessInfo = app.buttons["place-less-info-button"]
+        let copyAddress = app.buttons["place-copy-address-button"]
+        XCTAssertTrue(lessInfo.waitForExistence(timeout: 5))
+        XCTAssertTrue(lessInfo.isHittable)
+        XCTAssertTrue(copyAddress.waitForExistence(timeout: 5))
+        capture("poi-expandido")
+
+        lessInfo.tap()
+        XCTAssertTrue(moreInfo.waitForExistence(timeout: 5))
+
+        closeButton.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+    }
+
     private func capture(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name

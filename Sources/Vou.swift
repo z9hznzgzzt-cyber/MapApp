@@ -154,6 +154,10 @@ struct Explorer: View {
         return recent.first { $0.id == selectedHistoryID }
     }
     @State private var panelExpanded = false
+    @State private var placeExpanded = false
+    @State private var isResolvingPlaceAddress = false
+    @State private var hasMapKitPlaceItem = false
+    @State private var isDroppedPin = false
 
     var body: some View {
         GeometryReader { bounds in
@@ -252,11 +256,34 @@ struct Explorer: View {
                         }.padding(.bottom, 4)
                     } else if let place {
                         VStack(alignment: .trailing, spacing: 10) {
-                            mapViewControls.padding(.trailing, 16)
-                            ViewThatFits(in: .vertical) {
-                                placeCard(place).fixedSize(horizontal: false, vertical: true)
-                                ScrollView { placeCard(place) }
+                            if !placeExpanded {
+                                mapViewControls.padding(.trailing, 16)
                             }
+                            PlaceDetailPanel(
+                                item: place,
+                                history: selectedHistory,
+                                selectedStyle: selectedStyle,
+                                pinTitle: pinTitle,
+                                pinDetails: pinDetails,
+                                pinPlacemark: pinPlacemark,
+                                origin: fix,
+                                container: bounds.frame(in: .global),
+                                isResolvingAddress: isResolvingPlaceAddress,
+                                isDroppedPin: isDroppedPin,
+                                hasMapKitPlaceItem: hasMapKitPlaceItem,
+                                isBusy: busy,
+                                message: message,
+                                isExpanded: $placeExpanded,
+                                onNavigate: { navigate(to: place) },
+                                onClose: {
+                                    panelExpanded = false
+                                    placeExpanded = false
+                                    query = ""
+                                    lookup()
+                                }
+                            )
+                            .environment(\.colorScheme, searchColorScheme)
+                            .tint(nil)
                         }
                     } else if panelExpanded {
                         expandedSearch(in: bounds.frame(in: .global))
@@ -285,6 +312,7 @@ struct Explorer: View {
                 })
                 .onPreferenceChange(BottomPanelHeight.self) { bottomPanelHeight = $0 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: panelExpanded)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: placeExpanded)
                 .environment(\.colorScheme, .dark)
                 .tint(.white)
                 .zIndex(1)
@@ -352,85 +380,6 @@ struct Explorer: View {
     }
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    private func placeCard(_ item: MKMapItem) -> some View {
-        let info = item.displayCategory
-        let history = selectedHistory
-        let details = history?.details
-        let icon = history == nil ? info.icon : (details?.categoryIcon ?? "mappin.circle")
-        let category = history == nil ? info.name : (details?.categoryName ?? "Destino salvo")
-        let savedCategory = details?.pointOfInterestCategory
-        let color = history == nil ? item.categoryColor :
-            MKMapItem.categoryColor(for: savedCategory.map { MKPointOfInterestCategory(rawValue: $0) })
-        let pinText = [pinTitle, pinDetails].compactMap { $0 }.joined(separator: ", ")
-        let coordinates = item.placemark.coordinate.displayCoordinates
-        let address = history != nil
-            ? (details?.address ?? coordinates)
-            : (!pinText.isEmpty ? pinText : (item.placemark.title ?? coordinates))
-        return VStack(spacing: 10) {
-            ZStack(alignment: .topTrailing) {
-                Group {
-                    if let style = selectedStyle {
-                        Image(uiImage: style.image)
-                            .renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 42, height: 42)
-                    } else {
-                        Image(systemName: icon).font(.system(size: 30, weight: .semibold))
-                    }
-                }.foregroundStyle(.white)
-                    .frame(width: 49, height: 49)
-                    .background(
-                        selectedStyle.map { Color($0.backgroundColor) } ?? (color == .white ? Color(white: 0.30) : color),
-                        in: Circle()
-                    )
-                    .frame(maxWidth: .infinity).accessibilityHidden(true)
-                Button {
-                    panelExpanded = false
-                    query = ""
-                    lookup()
-                } label: {
-                    Image(systemName: "xmark").font(.subheadline.weight(.semibold))
-                        .frame(width: 38, height: 38)
-                        .mapGlass(Circle(), interactive: true)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Fechar local selecionado")
-            }
-            Text(pinTitle ?? item.name ?? "Local selecionado")
-                .font(.title.bold()).multilineTextAlignment(.center)
-            Text(category).font(.subheadline).foregroundStyle(.secondary)
-            HStack(spacing: 10) {
-                Image(systemName: "mappin").accessibilityHidden(true)
-                Text(address)
-                    .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
-                goButton { navigate(to: item) }.disabled(busy)
-            }.padding(10)
-                .background {
-                    let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    if reduceTransparency {
-                        shape.fill(Color(white: 0.12))
-                    } else {
-                        shape.fill(.thickMaterial).overlay { shape.fill(.black.opacity(0.34)) }
-                    }
-                }
-            if busy { ProgressView() }
-            if !message.isEmpty { Text(message).font(.footnote) }
-        }.padding(18).padding(.bottom, 10)
-            .mapGlass(RoundedRectangle(cornerRadius: 30))
-            .padding(.horizontal, 12).padding(.bottom, 4)
-    }
-
-    private func goButton(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label("Ir", systemImage: "location.fill").font(.title3.bold())
-                .padding(.horizontal, 16).frame(minHeight: 50)
-        }
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.capsule)
-        .tint(.green)
-    }
 
     private var searchButton: some View {
         Button {
@@ -506,9 +455,12 @@ struct Explorer: View {
         }
         generation += 1
         search?.cancel()
+        cancelRouteRequest()
+        clearPinAddress()
         waitingForSearch = false
         panelExpanded = false
         place = item
+        hasMapKitPlaceItem = true
         focusMap(.place(item.placemark.coordinate))
         results = []
     }
@@ -573,13 +525,20 @@ struct Explorer: View {
         pin.name = feature?.title ?? "Pino marcado"
         place = pin
         if let feature {
+            isDroppedPin = false
+            isResolvingPlaceAddress = true
             visiblePOICoordinate = point
             MKMapItemRequest(mapFeatureAnnotation: feature).getMapItem { item, _ in
-                guard ticket == generation, place === pin, directions == nil, route == nil,
-                      let item else { return }
-                place = item
+                guard ticket == generation, place === pin, directions == nil, route == nil else { return }
+                isResolvingPlaceAddress = false
+                if let item {
+                    place = item
+                    hasMapKitPlaceItem = true
+                }
             }
         } else {
+            isDroppedPin = true
+            isResolvingPlaceAddress = true
             focusMap(.place(point))
             let location = CLLocation(latitude: point.latitude, longitude: point.longitude)
             let service = CLGeocoder()
@@ -588,6 +547,7 @@ struct Explorer: View {
             service.reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "pt_BR")) { marks, _ in
                 guard ticket == generation, place === pin else { return }
                 geocoder = nil
+                isResolvingPlaceAddress = false
                 let mark = marks?.first
                 pinPlacemark = mark
                 let pinAddress = mark?.historyAddress
@@ -623,6 +583,10 @@ struct Explorer: View {
         pinDetails = nil
         pinPlacemark = nil
         selectedHistoryID = nil
+        placeExpanded = false
+        isResolvingPlaceAddress = false
+        hasMapKitPlaceItem = false
+        isDroppedPin = false
     }
 
     private func lookup() {
@@ -709,6 +673,7 @@ struct Explorer: View {
         let point = entry.point.coordinate
         let location = CLLocation(latitude: point.latitude, longitude: point.longitude)
         var details = entry.details ?? Destination.Details()
+        var matchedItem: MKMapItem?
         if details.categoryName == nil {
             let request = MKLocalSearch.Request()
             request.naturalLanguageQuery = entry.name
@@ -725,15 +690,25 @@ struct Explorer: View {
                     }
                     .min { $0.1 < $1.1 }?.0
                 if let match, match.pointOfInterestCategory != nil || match.placemark.historyAddress != nil {
+                    matchedItem = match
                     let matchedDetails = Destination.Details(item: match)
                     details.captureAddress(from: match.placemark)
                     details.categoryName = matchedDetails.categoryName
                     details.categoryIcon = matchedDetails.categoryIcon
                     details.pointOfInterestCategory = matchedDetails.pointOfInterestCategory
+                    details.phoneNumber = matchedDetails.phoneNumber ?? details.phoneNumber
+                    details.websiteURL = matchedDetails.websiteURL ?? details.websiteURL
                 }
             }
         }
         guard ticket == generation, !Task.isCancelled, entry.id == selectedHistoryID else { return }
+        if let matchedItem {
+            await MainActor.run {
+                guard ticket == generation, !Task.isCancelled, entry.id == selectedHistoryID, route == nil else { return }
+                place = matchedItem
+                hasMapKitPlaceItem = true
+            }
+        }
         if details.address == nil || details.city == nil {
             let geocoder = CLGeocoder()
             let marks = try? await geocoder.reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "pt_BR"))
@@ -904,7 +879,7 @@ struct Explorer: View {
     }
 }
 
-private extension MKMapItem {
+extension MKMapItem {
     var categoryColor: Color { Self.categoryColor(for: pointOfInterestCategory) }
 
     static func categoryColor(for category: MKPointOfInterestCategory?) -> Color {
@@ -1991,13 +1966,13 @@ struct TripPoint: Codable {
     }
 }
 
-private extension CLLocationCoordinate2D {
+extension CLLocationCoordinate2D {
     var displayCoordinates: String {
         String(format: "%.5f, %.5f", latitude, longitude)
     }
 }
 
-private extension CLPlacemark {
+extension CLPlacemark {
     var streetAddress: String? {
         let street = [thoroughfare, subThoroughfare].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
         return street.isEmpty ? nil : street
@@ -2021,6 +1996,11 @@ struct Destination: Codable, Identifiable {
         var street: String?
         var neighborhood: String?
         var city: String?
+        var state: String?
+        var postalCode: String?
+        var country: String?
+        var phoneNumber: String?
+        var websiteURL: String?
 
         init(address: String? = nil, categoryName: String? = nil, categoryIcon: String? = nil,
              pointOfInterestCategory: String? = nil) {
@@ -2034,6 +2014,8 @@ struct Destination: Codable, Identifiable {
             let category = item.displayCategory
             self.init(categoryName: category.name, categoryIcon: category.icon,
                       pointOfInterestCategory: item.pointOfInterestCategory?.rawValue)
+            phoneNumber = item.phoneNumber
+            websiteURL = item.url?.absoluteString
             captureAddress(from: item.placemark)
         }
 
@@ -2042,6 +2024,9 @@ struct Destination: Codable, Identifiable {
             street = placemark.streetAddress ?? street
             neighborhood = placemark.subLocality ?? neighborhood
             city = placemark.locality ?? city
+            state = placemark.administrativeArea ?? state
+            postalCode = placemark.postalCode ?? postalCode
+            country = placemark.country ?? country
         }
 
         var legacyCity: String? {
