@@ -88,7 +88,7 @@ final class SearchUITests: XCTestCase {
         let open = app.buttons["open-map-search"]
         XCTAssertTrue(open.waitForExistence(timeout: 35))
 
-        let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+        let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.28))
         target.press(forDuration: 1.0)
 
         let goButton = app.buttons["place-go-button"]
