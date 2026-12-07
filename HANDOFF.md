@@ -4,7 +4,7 @@
 - **Linha estável de referência** `1.0.10` (build `10`, commit `ae2c46f929ae50f5fb09c0880779b5f55ca17aef`). Esse commit está no histórico da `main` e é o alvo confirmado da tag [`v1.0.10`](https://github.com/z9hznzgzzt-cyber/MapApp/tree/v1.0.10).
 - **Última build arquivada** `14` (`1.1.0`). O commit `911719f6d67c58c01e70e2df1ef7ed0649911d2d` foi preservado em [`arquivo/build-1.1.0-14`](https://github.com/z9hznzgzzt-cyber/MapApp/tree/arquivo/build-1.1.0-14).
 - **Build reservada no código (`overlane-1.1`):** `15` (`1.1.0`, commit [`d969d02`](https://github.com/z9hznzgzzt-cyber/MapApp/commit/d969d02018238b31d8885c3ccdb779a00919c668) — aguardando compilação via GitHub Actions, Codemagic ou Xcode e teste em movimento no iPhone).
-- **Build reservada para `overlane-1.11`:** `16` (`1.11.0`, design), para gerar o IPA no GitHub Actions.
+- **Build compilada para `overlane-1.11`:** `16` (`1.11.0`, design, commit `5bd70cac959ca8e7f1a29f27fd1a64573f6dac52`). [Execução](https://github.com/z9hznzgzzt-cyber/MapApp/actions/runs/47931322878) · [IPA direto](https://github.com/z9hznzgzzt-cyber/MapApp/actions/runs/47931322878/artifacts/16109289987). Teste no iPhone pendente.
 - **Próxima build prevista** `17`, sujeita à conferência antes de compilar.
 - A validação da infraestrutura foi informada pelo usuário. A validação da câmera da build 15 em movimento no iPhone segue pendente (o teste em campo da build 14 motivou os ajustes da build 15).
 
@@ -33,6 +33,7 @@ Comparadas com `main`, `overlane-1.1` e `overlane-1.11`. Nenhum PR aberto no mom
 
 | Data | Agente | Commit | Feito | Próximo passo |
 | --- | --- | --- | --- | --- |
+| 07/12/2026 | Codex | `5bd70ca` (`1.11`) | Build 16 compilada e verificada no GitHub Actions. | Testar o design no iPhone. |
 | 06/12/2026 | Antigravity | `d969d02` (`1.1`) | Aplicados ajustes de câmera e rotatória da build 15 na `overlane-1.1` e reservado número 15 no contador global (próxima livre: `16`). | Compilar build 15 (Actions, Codemagic ou Xcode) e validar em movimento no iPhone. |
 | 06/12/2026 | Codex | `ae2c46f` / `911719f` | Confirmei a tag criada pelo usuário, preservei a referência da build 14 e removi as seis branches auditadas. Restam as três oficiais, a referência de arquivo e as 12 temporárias com material exclusivo. | Validar a câmera da build 14 em movimento no iPhone. |
 | 06/12/2026 | Codex | `911719f` | Preservei a build 14 e concluí a auditoria das 18 branches temporárias. | Criar e conferir `v1.0.10`, depois remover as seis candidatas. |
