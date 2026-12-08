@@ -276,7 +276,7 @@ struct Explorer: View {
                                 isExpanded: $placeExpanded,
                                 onNavigate: { navigate(to: place) },
                                 onClose: {
-                                    panelExpanded = false
+                                    setSearchPanelExpanded(false)
                                     placeExpanded = false
                                     query = ""
                                     lookup()
@@ -285,11 +285,7 @@ struct Explorer: View {
                             .environment(\.colorScheme, searchColorScheme)
                             .tint(nil)
                         }
-                    } else if panelExpanded {
-                        expandedSearch(in: bounds.frame(in: .global))
-                            .environment(\.colorScheme, searchColorScheme)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    } else {
+                    } else if !panelExpanded {
                         HStack(alignment: .bottom, spacing: 8) {
                             searchButton
                             VStack(spacing: 8) {
@@ -304,18 +300,27 @@ struct Explorer: View {
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Configurações")
                             }
-                        }.padding(.horizontal, 12).padding(.bottom, 4)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 4)
+                        .transition(.opacity)
                     }
                 }
                 .background(GeometryReader { geometry in
                     Color.clear.preference(key: BottomPanelHeight.self, value: geometry.size.height)
                 })
                 .onPreferenceChange(BottomPanelHeight.self) { bottomPanelHeight = $0 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: panelExpanded)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: placeExpanded)
                 .environment(\.colorScheme, .dark)
                 .tint(.white)
                 .zIndex(1)
+
+                if route == nil && place == nil && panelExpanded {
+                    expandedSearch(in: bounds.frame(in: .global))
+                        .environment(\.colorScheme, searchColorScheme)
+                        .transition(.move(edge: .bottom))
+                        .zIndex(2)
+                }
             }
         }
     }
@@ -381,9 +386,19 @@ struct Explorer: View {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    private func setSearchPanelExpanded(_ expanded: Bool) {
+        if reduceMotion {
+            panelExpanded = expanded
+        } else {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+                panelExpanded = expanded
+            }
+        }
+    }
+
     private var searchButton: some View {
         Button {
-            panelExpanded = true
+            setSearchPanelExpanded(true)
         } label: {
             Label(SearchCopy.text("Buscar no mapa"), systemImage: "magnifyingglass")
                 .font(.title3)
@@ -417,13 +432,13 @@ struct Explorer: View {
             isBusy: busy,
             message: message,
             onClose: {
-                panelExpanded = false
+                setSearchPanelExpanded(false)
                 query = ""
                 lookup()
             },
             onResume: resumeRecentTrip,
             onRecent: { entry in
-                panelExpanded = false
+                setSearchPanelExpanded(false)
                 open(entry)
             },
             onResult: selectSearchResult,
@@ -438,7 +453,7 @@ struct Explorer: View {
         selectedHistoryID = entry.id
         place = destination
         focusMap(.place(destination.placemark.coordinate))
-        panelExpanded = false
+        setSearchPanelExpanded(false)
         restore(destination)
         if route == nil && network.online == true { navigate(to: destination) }
     }
@@ -458,7 +473,7 @@ struct Explorer: View {
         cancelRouteRequest()
         clearPinAddress()
         waitingForSearch = false
-        panelExpanded = false
+        setSearchPanelExpanded(false)
         place = item
         hasMapKitPlaceItem = true
         focusMap(.place(item.placemark.coordinate))
@@ -511,7 +526,7 @@ struct Explorer: View {
 
     private func pickOnMap(_ point: CLLocationCoordinate2D, _ feature: MKMapFeatureAnnotation?) {
         guard route == nil else { return }
-        panelExpanded = false
+        setSearchPanelExpanded(false)
         generation += 1
         let ticket = generation
         search?.cancel()

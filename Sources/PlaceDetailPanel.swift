@@ -284,7 +284,6 @@ struct PlaceDetailPanel: View {
             isDroppedPin: isDroppedPin,
             hasMapKitPlaceItem: hasMapKitPlaceItem
         )
-        let shape = RoundedRectangle(cornerRadius: 31, style: .continuous)
         let maxCompactHeight = max(240, container.height * (verticalSizeClass == .compact ? 0.86 : 0.62))
         let maxExpandedHeight = max(260, container.height * (verticalSizeClass == .compact ? 0.90 : 0.80))
 
@@ -293,7 +292,7 @@ struct PlaceDetailPanel: View {
                 VStack(spacing: 0) {
                     grabberButton
                     header(presentation)
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 16)
                         .padding(.bottom, 12)
                 }
                 .contentShape(Rectangle())
@@ -301,7 +300,7 @@ struct PlaceDetailPanel: View {
 
                 closeButton
                     .padding(.top, 10)
-                    .padding(.trailing, 10)
+                    .padding(.trailing, 12)
             }
 
             if isExpanded {
@@ -324,19 +323,12 @@ struct PlaceDetailPanel: View {
                 }
             }
         }
-        .padding(.bottom, 10)
-        .frame(maxWidth: 640)
-        .background {
-            shape.fill(sheetFill)
-                .mapGlass(shape)
-                .overlay {
-                    shape.strokeBorder(sheetBorder, lineWidth: 1)
-                }
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        .background(alignment: .top) {
+            panelBackdrop
         }
-        .clipShape(shape)
         .offset(y: dragOffset)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 4)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isExpanded)
         .onChange(of: itemResetKey) { _ in
             copiedAddress = false
@@ -347,6 +339,24 @@ struct PlaceDetailPanel: View {
                 .ignoresSafeArea()
         }
         .nativePlaceDetailSheet(isPresented: $showsNativeDetailSheet, item: item)
+    }
+
+    private var panelBackdrop: some View {
+        GeometryReader { geometry in
+            let shape = PlacePanelShape()
+            let frame = geometry.frame(in: .global)
+            let extraHeight = max(140, container.maxY - frame.maxY + 140)
+
+            shape.fill(sheetFill)
+                .mapGlass(shape)
+                .overlay {
+                    shape.stroke(sheetBorder, lineWidth: 1)
+                }
+                .clipShape(shape)
+                .frame(height: frame.height + extraHeight)
+        }
+        .ignoresSafeArea(.container, edges: .bottom)
+        .allowsHitTesting(false)
     }
 
     private var grabberButton: some View {
@@ -438,7 +448,7 @@ struct PlaceDetailPanel: View {
             statusSection
             expandToggleButton(expanded: false)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
     }
 
     private func expandedBody(_ presentation: PlaceDetailPresentation) -> some View {
@@ -450,7 +460,7 @@ struct PlaceDetailPanel: View {
             statusSection
             expandToggleButton(expanded: true)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
     }
 
     private func addressAndGoCard(_ presentation: PlaceDetailPresentation, expanded: Bool) -> some View {
@@ -629,22 +639,18 @@ struct PlaceDetailPanel: View {
                 showsNativeDetailSheet = true
             } label: {
                 HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(PlaceCopy.text("Fotos, horários e avaliações"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.primary)
-                        Text(PlaceCopy.text("Ver ficha completa sem sair do Overlane"))
-                            .font(.caption)
-                            .foregroundStyle(Color.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(PlaceCopy.text("Abrir ficha completa do Apple Mapas"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Color.secondary)
                         .accessibilityHidden(true)
                 }
-                .padding(12)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
                 .frame(minHeight: 44)
                 .background { wellBackground() }
             }
@@ -771,5 +777,15 @@ private extension View {
         } else {
             self
         }
+    }
+}
+
+private struct PlacePanelShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(UIBezierPath(
+            roundedRect: rect,
+            byRoundingCorners: [.topLeft, .topRight],
+            cornerRadii: CGSize(width: 33, height: 33)
+        ).cgPath)
     }
 }

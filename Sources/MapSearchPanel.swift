@@ -70,6 +70,7 @@ struct MapSearchPanel: View {
     @Environment(\.timeZone) private var timeZone
     @State private var exampleIndex = 0
     @State private var keyboardFrame: CGRect?
+    @State private var dismissDragOffset: CGFloat = 0
 
     private var compactForKeyboard: Bool { editing || keyboardOverlap > 0 }
     private var isDark: Bool { colorScheme == .dark }
@@ -106,8 +107,13 @@ struct MapSearchPanel: View {
         .background(alignment: .top) {
             panelBackdrop
         }
+        .offset(y: dismissDragOffset)
         .task {
-            await Task.yield()
+            if !reduceMotion {
+                try? await Task.sleep(nanoseconds: 140_000_000)
+            } else {
+                await Task.yield()
+            }
             if !Task.isCancelled { editing = true }
         }
         .onReceive(Publishers.Merge(
@@ -115,11 +121,26 @@ struct MapSearchPanel: View {
             NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)
         )) { notification in
             let frame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
-            keyboardFrame = frame
+            let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+            if reduceMotion {
+                keyboardFrame = frame
+            } else {
+                withAnimation(.easeOut(duration: duration)) {
+                    keyboardFrame = frame
+                }
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
-            keyboardFrame = nil
-            editing = false
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { notification in
+            let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+            if reduceMotion {
+                keyboardFrame = nil
+                editing = false
+            } else {
+                withAnimation(.easeOut(duration: duration)) {
+                    keyboardFrame = nil
+                    editing = false
+                }
+            }
         }
         .task(id: rotatesExamples) {
             guard rotatesExamples else { return }
@@ -150,13 +171,11 @@ struct MapSearchPanel: View {
     }
 
     private var header: some View {
-        VStack(spacing: 8) {
-            if verticalSizeClass != .compact && !compactForKeyboard {
-                Capsule()
-                    .fill(Color.primary.opacity(0.36))
-                    .frame(width: 36, height: 4)
-                    .accessibilityHidden(true)
-            }
+        VStack(spacing: compactForKeyboard ? 5 : 8) {
+            Capsule()
+                .fill(Color.primary.opacity(0.36))
+                .frame(width: 36, height: 4)
+                .accessibilityHidden(true)
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -215,9 +234,37 @@ struct MapSearchPanel: View {
                 .accessibilityLabel(SearchCopy.text("Fechar busca"))
             }
         }
-        .padding(.top, 9)
+        .padding(.top, compactForKeyboard ? 6 : 9)
         .padding(.bottom, 5)
         .padding(.horizontal, 15)
+        .contentShape(Rectangle())
+        .gesture(headerDismissGesture)
+    }
+
+    private var headerDismissGesture: some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                guard value.translation.height > 0,
+                      abs(value.translation.height) > abs(value.translation.width) else { return }
+                dismissDragOffset = value.translation.height
+            }
+            .onEnded { value in
+                guard dismissDragOffset > 0
+                    || (value.translation.height > 0 && abs(value.translation.height) > abs(value.translation.width)) else {
+                    dismissDragOffset = 0
+                    return
+                }
+                if value.translation.height >= 72 || value.predictedEndTranslation.height >= 130 {
+                    editing = false
+                    onClose()
+                } else if reduceMotion {
+                    dismissDragOffset = 0
+                } else {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        dismissDragOffset = 0
+                    }
+                }
+            }
     }
 
     @ViewBuilder
