@@ -351,6 +351,7 @@ struct Explorer: View {
                 Text("N").font(.caption2.bold())
             }
             .frame(width: 44, height: 44)
+            .contentShape(Circle())
             .mapGlass(Circle(), interactive: true)
         }
         .buttonStyle(.plain)
@@ -486,7 +487,7 @@ struct Explorer: View {
             let remaining = recentQueries.filter {
                 $0.compare(term, options: [.caseInsensitive, .diacriticInsensitive]) != .orderedSame
             }
-            if let data = try? JSONEncoder().encode(Array(([term] + remaining).prefix(3))) {
+            if let data = try? JSONEncoder().encode(Array(([term] + remaining).prefix(10))) {
                 recentQueriesData = data
             }
         }
@@ -1297,7 +1298,9 @@ private struct Satellite: UIViewRepresentable {
 
         func resetNorth(on map: MKMapView) {
             stopNavigationCamera()
-            let camera = map.camera
+            automaticReturn?.cancel()
+            automaticReturn = nil
+            let camera = (map.camera.copy() as? MKMapCamera) ?? map.camera
             camera.heading = 0
             if following, let target = locationAnchor?.coordinate {
                 camera.centerCoordinate = target
@@ -1308,12 +1311,17 @@ private struct Satellite: UIViewRepresentable {
                 self.navigationPose = NavigationPose(point: navigationPose.point, heading: 0, distance: navigationPose.distance)
             }
             map.setCamera(camera, animated: true)
+            reportedHeading = 0
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.reportedHeading == 0 else { return }
+                self.onHeadingChange?(0)
+            }
         }
 
         func updateNavigationOrientation(on map: MKMapView) {
             let heading = navigationNorthUp ? 0 : (navigationHeading ?? map.camera.heading)
             guard following, let pose = navigationPose else {
-                let camera = map.camera
+                let camera = (map.camera.copy() as? MKMapCamera) ?? map.camera
                 camera.heading = heading
                 map.setCamera(camera, animated: true)
                 return
@@ -1587,6 +1595,8 @@ private struct Satellite: UIViewRepresentable {
         }
         map.addGestureRecognizer(touchObserver)
         map.delegate = context.coordinator
+        context.coordinator.lastNorthReset = northReset
+        context.coordinator.navigationNorthUp = navigationNorthUp
         map.selectableMapFeatures = [.pointsOfInterest]
         map.addGestureRecognizer(UILongPressGestureRecognizer(target: context.coordinator,
             action: #selector(Coordinator.dropPin(_:))))

@@ -69,24 +69,67 @@ struct MapSearchPanel: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @State private var exampleIndex = 0
+    @State private var shuffledPrompts: [String] = []
     @State private var keyboardFrame: CGRect?
     @State private var dismissDragOffset: CGFloat = 0
 
     private var compactForKeyboard: Bool { editing || keyboardOverlap > 0 }
     private var isDark: Bool { colorScheme == .dark }
     private var surfaceColor: Color { isDark ? .black : .white }
+    private var sheetFill: Color {
+        let base = isDark
+            ? Color(red: 0.08, green: 0.11, blue: 0.10)
+            : Color(red: 0.90, green: 0.93, blue: 0.91)
+        return base.opacity(reduceTransparency ? 1 : (isDark ? 0.62 : 0.72))
+    }
     private var isEmpty: Bool { query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var rotatesExamples: Bool { query.isEmpty && !editing && !reduceMotion }
-    private var examples: [String] {
-        let common = ["Buscar por restaurantes", "Buscar por café", "Buscar por McDonald’s"].map {
-            SearchCopy.text($0)
-        }
-        let previous = previousQueries.map { SearchCopy.text("Buscar por %@", inserting: $0) }
-        return Array(Set(common + previous)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    private var rotatesExamples: Bool { query.isEmpty && !reduceMotion }
+    private var promptRebuildKey: String {
+        let titles = recent.prefix(10).map(\.recentTitle).joined(separator: "|")
+        let cities = recent.prefix(10).compactMap { $0.details?.city ?? $0.details?.legacyCity }.joined(separator: "|")
+        return previousQueries.joined(separator: "|") + "::" + titles + "::" + cities
     }
     private var prompt: String {
-        let suggestions = examples
-        return rotatesExamples ? suggestions[exampleIndex % suggestions.count] : SearchCopy.text("Buscar no mapa")
+        guard rotatesExamples, !shuffledPrompts.isEmpty else {
+            return SearchCopy.text("Buscar no mapa")
+        }
+        return shuffledPrompts[exampleIndex % shuffledPrompts.count]
+    }
+
+    private func rebuildPrompts() {
+        let categoryKeys = [
+            "Buscar por restaurantes",
+            "Buscar por café",
+            "Buscar por postos de combustível",
+            "Buscar por farmácias",
+            "Buscar por mercados",
+            "Buscar por padarias",
+            "Buscar por estacionamento",
+            "Buscar por hotéis",
+            "Buscar por hospitais",
+            "Buscar por parques",
+            "Buscar por praias",
+            "Buscar por lojas",
+            "Buscar por bancos",
+            "Buscar por cinemas",
+            "Buscar por academias"
+        ]
+        var candidates = categoryKeys.map { SearchCopy.text($0) }
+        let historyTerms = previousQueries
+            + recent.prefix(10).map(\.recentTitle)
+            + recent.prefix(10).compactMap { $0.details?.city ?? $0.details?.legacyCity }
+        for raw in historyTerms {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                candidates.append(SearchCopy.text("Buscar por %@", inserting: trimmed))
+            }
+        }
+        var seen = Set<String>()
+        let unique = candidates.filter { item in
+            let key = item.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            return seen.insert(key).inserted
+        }
+        shuffledPrompts = unique.shuffled()
     }
 
     private var keyboardOverlap: CGFloat {
@@ -97,17 +140,19 @@ struct MapSearchPanel: View {
     var body: some View {
         let availableHeight = max(0, container.height - keyboardOverlap)
         let fillsAvailableHeight = keyboardOverlap > 0 || verticalSizeClass == .compact
-        VStack(spacing: 0) {
-            header
-            resultsList
-        }
-        .frame(height: fillsAvailableHeight ? availableHeight : availableHeight * 0.82)
-        .frame(maxWidth: 640)
-        .padding(.bottom, keyboardOverlap)
-        .background(alignment: .top) {
-            panelBackdrop
-        }
-        .offset(y: dismissDragOffset)
+        resultsList
+            .safeAreaInset(edge: .top, spacing: 0) {
+                headerBar
+            }
+            .frame(height: fillsAvailableHeight ? availableHeight : availableHeight * 0.82)
+            .frame(maxWidth: 640)
+            .padding(.bottom, keyboardOverlap)
+            .background(alignment: .top) {
+                panelBackdrop
+            }
+            .offset(y: dismissDragOffset)
+            .onAppear { rebuildPrompts() }
+            .onChange(of: promptRebuildKey) { _ in rebuildPrompts() }
         .task {
             if !reduceMotion {
                 try? await Task.sleep(nanoseconds: 140_000_000)
@@ -162,83 +207,125 @@ struct MapSearchPanel: View {
             let frame = geometry.frame(in: .global)
             let bottom = max(frame.maxY, keyboardFrame?.maxY ?? frame.maxY)
 
-            shape.fill(surfaceColor.opacity(reduceTransparency ? 1 : (isDark ? 0.48 : 0.68)))
+            shape.fill(sheetFill)
                 .mapGlass(shape)
+                .overlay {
+                    shape.stroke(Color.white.opacity(isDark ? 0.18 : 0.70), lineWidth: 1)
+                }
+                .clipShape(shape)
                 .frame(height: max(frame.height, bottom - frame.minY))
         }
         .ignoresSafeArea(.container, edges: .bottom)
         .allowsHitTesting(false)
     }
 
-    private var header: some View {
+    private var headerBar: some View {
         VStack(spacing: compactForKeyboard ? 5 : 8) {
             Capsule()
                 .fill(Color.primary.opacity(0.36))
                 .frame(width: 36, height: 4)
                 .accessibilityHidden(true)
-            HStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(Color.primary)
-                        .accessibilityHidden(true)
-                    TextField(
-                        SearchCopy.text("Buscar no mapa"),
-                        text: $query,
-                        prompt: Text(prompt).foregroundColor(.secondary)
-                    )
-                    .accessibilityLabel(SearchCopy.text("Buscar no mapa"))
-                    .accessibilityIdentifier("map-search-field")
-                    .focused($editing)
-                    .submitLabel(.search)
-                    .onSubmit { editing = false }
+            glassControlsGroup {
+                HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(Color.primary)
+                            .accessibilityHidden(true)
+                        TextField(
+                            SearchCopy.text("Buscar no mapa"),
+                            text: $query,
+                            prompt: Text(prompt).foregroundColor(.secondary)
+                        )
+                        .accessibilityLabel(SearchCopy.text("Buscar no mapa"))
+                        .accessibilityIdentifier("map-search-field")
+                        .focused($editing)
+                        .submitLabel(.search)
+                        .onSubmit { editing = false }
 
-                    if !query.isEmpty {
-                        Button {
-                            query = ""
-                            editing = true
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .frame(width: 44, height: 44)
+                        if !query.isEmpty {
+                            Button {
+                                query = ""
+                                editing = true
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(SearchCopy.text("Limpar pesquisa"))
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(SearchCopy.text("Limpar pesquisa"))
-                    }
-                    if editing {
-                        Button {
-                            editing = false
-                        } label: {
-                            Image(systemName: "keyboard.chevron.compact.down")
-                                .frame(width: 44, height: 44)
+                        if editing {
+                            Button {
+                                editing = false
+                            } label: {
+                                Image(systemName: "keyboard.chevron.compact.down")
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(SearchCopy.text("Recolher teclado"))
+                            .accessibilityIdentifier("dismiss-search-keyboard")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(SearchCopy.text("Recolher teclado"))
-                        .accessibilityIdentifier("dismiss-search-keyboard")
                     }
-                }
-                .padding(.leading, 14)
-                .padding(.trailing, query.isEmpty && !editing ? 14 : 2)
-                .frame(minHeight: 47)
-                .background { controlSurface(Capsule()) }
+                    .padding(.leading, 14)
+                    .padding(.trailing, query.isEmpty && !editing ? 14 : 2)
+                    .frame(minHeight: 47)
+                    .contentShape(Capsule())
+                    .background { controlSurface(Capsule()) }
 
-                Button {
-                    editing = false
-                    onClose()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.callout.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                        .foregroundStyle(Color.primary)
-                        .background { controlSurface(Circle()) }
+                    Button {
+                        editing = false
+                        onClose()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.callout.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .foregroundStyle(Color.primary)
+                            .contentShape(Circle())
+                            .background { controlSurface(Circle()) }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(SearchCopy.text("Fechar busca"))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(SearchCopy.text("Fechar busca"))
             }
         }
         .padding(.top, compactForKeyboard ? 6 : 9)
-        .padding(.bottom, 5)
+        .padding(.bottom, compactForKeyboard ? 8 : 10)
         .padding(.horizontal, 15)
+        .background {
+            let shape = SearchPanelShape()
+            ZStack(alignment: .bottom) {
+                LinearGradient(
+                    colors: [
+                        surfaceColor.opacity(reduceTransparency ? 1 : (isDark ? 0.52 : 0.72)),
+                        surfaceColor.opacity(reduceTransparency ? 1 : (isDark ? 0.28 : 0.42))
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                Rectangle()
+                    .fill(Color.primary.opacity(isDark ? 0.14 : 0.08))
+                    .frame(height: 0.5)
+            }
+            .background(.ultraThinMaterial.opacity(reduceTransparency ? 0 : 0.75))
+            .clipShape(shape)
+            .shadow(color: Color.black.opacity(isDark ? 0.22 : 0.06), radius: 6, y: 3)
+        }
         .contentShape(Rectangle())
         .gesture(headerDismissGesture)
+    }
+
+    @ViewBuilder
+    private func glassControlsGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 10) {
+                content()
+            }
+        } else {
+            content()
+        }
+        #else
+        content()
+        #endif
     }
 
     private var headerDismissGesture: some Gesture {
@@ -269,10 +356,10 @@ struct MapSearchPanel: View {
 
     @ViewBuilder
     private func controlSurface<S: Shape>(_ shape: S) -> some View {
-        if compactForKeyboard || reduceTransparency {
-            shape.fill(surfaceColor.opacity(reduceTransparency ? 1 : (isDark ? 0.68 : 0.88)))
+        if reduceTransparency {
+            shape.fill(surfaceColor.opacity(1))
         } else {
-            shape.fill(surfaceColor.opacity(0.42))
+            shape.fill(surfaceColor.opacity(isDark ? 0.14 : 0.22))
                 .mapGlass(shape, interactive: true)
         }
     }
@@ -311,7 +398,7 @@ struct MapSearchPanel: View {
 
         if #available(iOS 17.0, *) {
             list
-                .contentMargins(.top, compactForKeyboard ? 4 : 12, for: .scrollContent)
+                .contentMargins(.top, compactForKeyboard ? 2 : 10, for: .scrollContent)
                 .listSectionSpacing(compactForKeyboard ? 8 : 17)
         } else {
             list
@@ -385,7 +472,11 @@ struct MapSearchPanel: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private var rowBackground: Color { surfaceColor.opacity(reduceTransparency ? 1 : 0.42) }
+    private var rowBackground: Color {
+        isDark
+            ? Color.white.opacity(reduceTransparency ? 0.18 : 0.12)
+            : Color.white.opacity(reduceTransparency ? 1.0 : 0.88)
+    }
 
     private func sectionTitle(_ key: String) -> some View {
         Text(SearchCopy.text(key))
@@ -396,12 +487,19 @@ struct MapSearchPanel: View {
     }
 
     private func recentRow(_ entry: Destination) -> some View {
-        Button { onRecent(entry) } label: {
+        let savedCategory = entry.details?.pointOfInterestCategory.map {
+            MKPointOfInterestCategory(rawValue: $0)
+        }
+        let rawColor = MKMapItem.categoryColor(for: savedCategory)
+        let badgeColor: Color = (rawColor == .white || rawColor == .gray) ? .primary : rawColor
+
+        return Button { onRecent(entry) } label: {
             HStack(spacing: 12) {
                 Image(systemName: entry.details?.categoryIcon ?? "mappin")
                     .font(.subheadline.weight(.medium))
+                    .foregroundStyle(badgeColor)
                     .frame(width: 32, height: 32)
-                    .background(Color.primary.opacity(0.12), in: Circle())
+                    .background(badgeColor.opacity(isDark ? 0.24 : 0.15), in: Circle())
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.recentTitle).font(.subheadline.weight(.semibold))
