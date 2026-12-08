@@ -254,38 +254,7 @@ struct Explorer: View {
                             mapViewControls.padding(.trailing, 16)
                             tripFooter(trip, guide)
                         }.padding(.bottom, 4)
-                    } else if let place {
-                        VStack(alignment: .trailing, spacing: 10) {
-                            if !placeExpanded {
-                                mapViewControls.padding(.trailing, 16)
-                            }
-                            PlaceDetailPanel(
-                                item: place,
-                                history: selectedHistory,
-                                selectedStyle: selectedStyle,
-                                pinTitle: pinTitle,
-                                pinDetails: pinDetails,
-                                pinPlacemark: pinPlacemark,
-                                origin: fix,
-                                container: bounds.frame(in: .global),
-                                isResolvingAddress: isResolvingPlaceAddress,
-                                isDroppedPin: isDroppedPin,
-                                hasMapKitPlaceItem: hasMapKitPlaceItem,
-                                isBusy: busy,
-                                message: message,
-                                isExpanded: $placeExpanded,
-                                onNavigate: { navigate(to: place) },
-                                onClose: {
-                                    setSearchPanelExpanded(false)
-                                    placeExpanded = false
-                                    query = ""
-                                    lookup()
-                                }
-                            )
-                            .environment(\.colorScheme, searchColorScheme)
-                            .tint(nil)
-                        }
-                    } else if !panelExpanded {
+                    } else if place == nil && !panelExpanded {
                         HStack(alignment: .bottom, spacing: 8) {
                             searchButton
                             VStack(spacing: 8) {
@@ -309,19 +278,61 @@ struct Explorer: View {
                 .background(GeometryReader { geometry in
                     Color.clear.preference(key: BottomPanelHeight.self, value: geometry.size.height)
                 })
-                .onPreferenceChange(BottomPanelHeight.self) { bottomPanelHeight = $0 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: placeExpanded)
                 .environment(\.colorScheme, .dark)
                 .tint(.white)
                 .zIndex(1)
+
+                if route == nil, let place {
+                    VStack(alignment: .trailing, spacing: 10) {
+                        if !placeExpanded {
+                            mapViewControls
+                                .padding(.trailing, 16)
+                                .environment(\.colorScheme, .dark)
+                                .tint(.white)
+                                .transition(.opacity)
+                        }
+                        PlaceDetailPanel(
+                            item: place,
+                            history: selectedHistory,
+                            selectedStyle: selectedStyle,
+                            pinTitle: pinTitle,
+                            pinDetails: pinDetails,
+                            pinPlacemark: pinPlacemark,
+                            origin: fix,
+                            container: bounds.frame(in: .global),
+                            isResolvingAddress: isResolvingPlaceAddress,
+                            isDroppedPin: isDroppedPin,
+                            hasMapKitPlaceItem: hasMapKitPlaceItem,
+                            isBusy: busy,
+                            message: message,
+                            isExpanded: $placeExpanded,
+                            onNavigate: { navigate(to: place) },
+                            onClose: {
+                                setSearchPanelExpanded(false)
+                                placeExpanded = false
+                                query = ""
+                                lookup()
+                            }
+                        )
+                        .environment(\.colorScheme, searchColorScheme)
+                        .tint(nil)
+                    }
+                    .background(GeometryReader { geometry in
+                        Color.clear.preference(key: BottomPanelHeight.self, value: geometry.size.height)
+                    })
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: placeExpanded)
+                    .transition(.move(edge: .bottom))
+                    .zIndex(2)
+                }
 
                 if route == nil && place == nil && panelExpanded {
                     expandedSearch(in: bounds.frame(in: .global))
                         .environment(\.colorScheme, searchColorScheme)
                         .transition(.move(edge: .bottom))
-                        .zIndex(2)
+                        .zIndex(3)
                 }
             }
+            .onPreferenceChange(BottomPanelHeight.self) { bottomPanelHeight = $0 }
         }
     }
 
@@ -396,6 +407,17 @@ struct Explorer: View {
         }
     }
 
+    private func setSelectedPlace(_ newPlace: MKMapItem?) {
+        let visibilityChanged = (place == nil) != (newPlace == nil)
+        if reduceMotion || !visibilityChanged {
+            place = newPlace
+        } else {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+                place = newPlace
+            }
+        }
+    }
+
     private var searchButton: some View {
         Button {
             setSearchPanelExpanded(true)
@@ -451,7 +473,7 @@ struct Explorer: View {
         clearPinAddress()
         let destination = entry.item
         selectedHistoryID = entry.id
-        place = destination
+        setSelectedPlace(destination)
         focusMap(.place(destination.placemark.coordinate))
         setSearchPanelExpanded(false)
         restore(destination)
@@ -474,7 +496,7 @@ struct Explorer: View {
         clearPinAddress()
         waitingForSearch = false
         setSearchPanelExpanded(false)
-        place = item
+        setSelectedPlace(item)
         hasMapKitPlaceItem = true
         focusMap(.place(item.placemark.coordinate))
         results = []
@@ -538,7 +560,7 @@ struct Explorer: View {
         selectedStyle = feature?.iconStyle
         let pin = MKMapItem(placemark: MKPlacemark(coordinate: point))
         pin.name = feature?.title ?? "Pino marcado"
-        place = pin
+        setSelectedPlace(pin)
         if let feature {
             isDroppedPin = false
             isResolvingPlaceAddress = true
@@ -610,7 +632,7 @@ struct Explorer: View {
         let ticket = generation
         search?.cancel()
         cancelRouteRequest()
-        place = nil
+        setSelectedPlace(nil)
         navigationNorthUp = false
         route = nil
         guidance = nil
@@ -665,7 +687,7 @@ struct Explorer: View {
         waitingForSearch = false
         let item = entry.item
         selectedHistoryID = entry.id
-        place = item
+        setSelectedPlace(item)
         focusMap(.place(entry.point.coordinate))
         navigate(to: item)
     }

@@ -164,7 +164,7 @@ struct MapSearchPanel: View {
 
             shape.fill(surfaceColor.opacity(reduceTransparency ? 1 : (isDark ? 0.48 : 0.68)))
                 .mapGlass(shape)
-                .frame(height: bottom - frame.minY)
+                .frame(height: max(frame.height, bottom - frame.minY))
         }
         .ignoresSafeArea(.container, edges: .bottom)
         .allowsHitTesting(false)
@@ -242,7 +242,7 @@ struct MapSearchPanel: View {
     }
 
     private var headerDismissGesture: some Gesture {
-        DragGesture(minimumDistance: 10)
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
             .onChanged { value in
                 guard value.translation.height > 0,
                       abs(value.translation.height) > abs(value.translation.width) else { return }

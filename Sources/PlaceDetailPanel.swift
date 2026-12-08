@@ -699,27 +699,38 @@ struct PlaceDetailPanel: View {
     }
 
     private var sheetDragGesture: some Gesture {
-        DragGesture(minimumDistance: 8)
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
             .onChanged { value in
                 let raw = value.translation.height
+                guard dragOffset != 0 || abs(raw) > abs(value.translation.width) else { return }
                 if isExpanded {
-                    dragOffset = max(-20, min(140, raw))
+                    dragOffset = max(-20, min(180, raw))
                 } else {
-                    dragOffset = max(-120, min(20, raw))
+                    dragOffset = max(-120, raw)
                 }
             }
             .onEnded { value in
-                let shouldExpand = !isExpanded
-                    && (value.translation.height <= -42 || value.predictedEndTranslation.height <= -70)
-                let shouldCollapse = isExpanded
-                    && (value.translation.height >= 42 || value.predictedEndTranslation.height >= 70)
+                let raw = value.translation.height
+                let predicted = value.predictedEndTranslation.height
+                guard dragOffset != 0 || abs(raw) > abs(value.translation.width) else {
+                    dragOffset = 0
+                    return
+                }
+
+                if !isExpanded && (raw >= 72 || predicted >= 130) {
+                    onClose()
+                    return
+                }
+
+                let shouldExpand = !isExpanded && (raw <= -42 || predicted <= -70)
+                let shouldCollapse = isExpanded && (raw >= 42 || predicted >= 70)
 
                 if reduceMotion {
                     if shouldExpand { isExpanded = true }
                     else if shouldCollapse { isExpanded = false }
                     dragOffset = 0
                 } else {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                         if shouldExpand { isExpanded = true }
                         else if shouldCollapse { isExpanded = false }
                         dragOffset = 0
