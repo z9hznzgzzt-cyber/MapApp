@@ -236,6 +236,7 @@ struct MapSearchPanel: View {
                             text: $query,
                             prompt: Text(prompt).foregroundColor(.secondary)
                         )
+                        .foregroundStyle(Color.primary)
                         .accessibilityLabel(SearchCopy.text("Buscar no mapa"))
                         .accessibilityIdentifier("map-search-field")
                         .focused($editing)
@@ -248,6 +249,7 @@ struct MapSearchPanel: View {
                                 editing = true
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(Color.secondary)
                                     .frame(width: 44, height: 44)
                             }
                             .buttonStyle(.plain)
@@ -258,6 +260,7 @@ struct MapSearchPanel: View {
                                 editing = false
                             } label: {
                                 Image(systemName: "keyboard.chevron.compact.down")
+                                    .foregroundStyle(Color.primary)
                                     .frame(width: 44, height: 44)
                             }
                             .buttonStyle(.plain)
@@ -269,7 +272,7 @@ struct MapSearchPanel: View {
                     .padding(.trailing, query.isEmpty && !editing ? 14 : 2)
                     .frame(minHeight: 47)
                     .contentShape(Capsule())
-                    .background { controlSurface(Capsule()) }
+                    .searchControlGlass(Capsule(), reduceTransparency: reduceTransparency, fallback: surfaceColor)
 
                     Button {
                         editing = false
@@ -280,7 +283,7 @@ struct MapSearchPanel: View {
                             .frame(width: 44, height: 44)
                             .foregroundStyle(Color.primary)
                             .contentShape(Circle())
-                            .background { controlSurface(Circle()) }
+                            .searchControlGlass(Circle(), reduceTransparency: reduceTransparency, fallback: surfaceColor)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(SearchCopy.text("Fechar busca"))
@@ -352,16 +355,6 @@ struct MapSearchPanel: View {
                     }
                 }
             }
-    }
-
-    @ViewBuilder
-    private func controlSurface<S: Shape>(_ shape: S) -> some View {
-        if reduceTransparency {
-            shape.fill(surfaceColor.opacity(1))
-        } else {
-            shape.fill(surfaceColor.opacity(isDark ? 0.14 : 0.22))
-                .mapGlass(shape, interactive: true)
-        }
     }
 
     @ViewBuilder
@@ -525,6 +518,17 @@ struct MapSearchPanel: View {
             }
         }
         .listRowBackground(rowBackground)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func searchControlGlass<S: Shape>(_ shape: S, reduceTransparency: Bool, fallback: Color) -> some View {
+        if reduceTransparency {
+            self.background { shape.fill(fallback) }
+        } else {
+            self.mapGlass(shape, interactive: true)
+        }
     }
 }
 
