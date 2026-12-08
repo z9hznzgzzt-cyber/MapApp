@@ -4,8 +4,7 @@
 - **Linha estável de referência** `1.0.10` (build `10`, commit `ae2c46f929ae50f5fb09c0880779b5f55ca17aef`). Esse commit está no histórico da `main` e é o alvo confirmado da tag [`v1.0.10`](https://github.com/z9hznzgzzt-cyber/MapApp/tree/v1.0.10).
 - **Última build arquivada** `14` (`1.1.0`). O commit `911719f6d67c58c01e70e2df1ef7ed0649911d2d` foi preservado em [`arquivo/build-1.1.0-14`](https://github.com/z9hznzgzzt-cyber/MapApp/tree/arquivo/build-1.1.0-14).
 - **Build reservada no código (`overlane-1.1`):** `15` (`1.1.0`, commit [`d969d02`](https://github.com/z9hznzgzzt-cyber/MapApp/commit/d969d02018238b31d8885c3ccdb779a00919c668) — aguardando compilação via GitHub Actions, Codemagic ou Xcode e teste em movimento no iPhone).
-- **Build compilada anterior (`overlane-1.11`):** `17` (`1.11.0`, design, commit `bf75eceedda90579e4305395e0f0be10178efe5c`, `SHA-256: 69712ec5452ddfb7e1757e5c9f34964a6e07603d73e7a081c71a1ea3b44f097d`). [Execução](https://github.com/z9hznzgzzt-cyber/MapApp/actions/runs/47959100330) · [IPA direto](https://github.com/z9hznzgzzt-cyber/MapApp/actions/runs/47959100330/artifacts/16122406974).
-- **Build reservada para `overlane-1.11`:** `18` (`1.11.0`, incluindo correções de `b53ce6e`: fim do tremor no arrasto da busca/POI com `coordinateSpace: .global` e subida animada do painel POI).
+- **Build compilada para `overlane-1.11`:** `18` (`1.11.0`, design, commit `06f27c21659f784af62ceb75013fe232811f04d9`, `SHA-256: 37f046d6fc2d4e313d539009052c420ff6f088aee8147910f19530b93cb93f43`). [Execução](https://github.com/z9hznzgzzt-cyber/MapApp/actions/runs/48097393036) · [IPA direto](https://github.com/z9hznzgzzt-cyber/MapApp/actions/runs/48097393036/artifacts/16185508138). Teste no iPhone pendente. *(Builds anteriores: `17`, `16`.)*
 - **Próxima build prevista** `19`, sujeita à conferência antes de compilar.
 - A validação da infraestrutura foi informada pelo usuário. A validação da câmera da build 15 em movimento no iPhone segue pendente (o teste em campo da build 14 motivou os ajustes da build 15).
 
@@ -34,7 +33,7 @@ Comparadas com `main`, `overlane-1.1` e `overlane-1.11`. Nenhum PR aberto no mom
 
 | Data | Agente | Commit | Feito | Próximo passo |
 | --- | --- | --- | --- | --- |
-| 08/12/2026 | Antigravity | `1.11` (`b53ce6e` → build `18`) | Reservada build `18` para `overlane-1.11` (correção de tremor no arrasto + entrada animada do POI; próxima livre: `19`). | Compilar IPA da build `18` via GitHub Actions e validar no iPhone. |
+| 08/12/2026 | Antigravity | `1.11` (`06f27c2` → build `18`) | Compilado e verificado no GitHub Actions o IPA `Overlane-1.11.0-build-18.ipa` ([run `48097393036`](https://github.com/z9hznzgzzt-cyber/MapApp/actions/runs/48097393036)); próxima livre: `19`. | Validar build `18` no iPhone. |
 | 07/12/2026 | Antigravity | `1.11` (`bf75ece` → build `17`) | Compilado e verificado no GitHub Actions o IPA `Overlane-1.11.0-build-17.ipa` ([run `47959100330`](https://github.com/z9hznzgzzt-cyber/MapApp/actions/runs/47959100330)); próxima livre: `18`. | Testar o design da build `17` no iPhone. |
 | 07/12/2026 | Codex | `5bd70ca` (`1.11`) | Build 16 compilada e verificada no GitHub Actions. | Testar o design no iPhone. |
 | 06/12/2026 | Antigravity | `d969d02` (`1.1`) | Aplicados ajustes de câmera e rotatória da build 15 na `overlane-1.1` e reservado número 15 no contador global (próxima livre: `16`). | Compilar build 15 (Actions, Codemagic ou Xcode) e validar em movimento no iPhone. |
