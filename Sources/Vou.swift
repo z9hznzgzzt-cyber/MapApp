@@ -168,22 +168,22 @@ struct Explorer: View {
                         place: place,
                         route: route,
                         guidance: guidance,
-                        focus: cameraRequest.target,
+                        focusRequest: cameraRequest,
                         visiblePOICoordinate: route == nil ? visiblePOICoordinate : nil,
                         showsPerspective: showsPerspective,
                         pinTitle: pinTitle,
                         showTrafficLayer: showTrafficLayer,
                         northReset: northReset,
                         navigationNorthUp: navigationNorthUp,
+                        reduceMotion: reduceMotion,
                         attributionInset: bottomPanelHeight + bounds.safeAreaInsets.bottom + 10,
                         onRecenterVisibility: { showRecenter = $0 },
                         onHeadingChange: { cameraHeading = $0 },
                         onAutomaticRecenter: {
-                            if route != nil || visiblePOICoordinate == nil { focusMap(.location) }
+                            if route != nil { focusMap(.location) }
                         },
                         onPick: pickOnMap
                     )
-                        .id(cameraRequest.id)
                 }
                 .ignoresSafeArea()
                 .sheet(isPresented: $showsSettings) { NavigationSettings() }
@@ -372,6 +372,7 @@ struct Explorer: View {
             .accessibilityValue(showsPerspective ? "3D" : "2D")
             .accessibilityHint(showsPerspective ? "Alterna para a vista de cima" : "Alterna para a vista em perspectiva")
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showRecenter)
     }
 
     private var locationButton: some View {
@@ -387,8 +388,8 @@ struct Explorer: View {
     private func mapControlLabel<Label: View>(@ViewBuilder label: () -> Label) -> some View {
         label()
             .frame(width: 50, height: 50)
+            .contentShape(Circle())
             .mapGlass(Circle(), interactive: true)
-            .contentShape(Rectangle())
     }
 
     private func focusMap(_ target: MapFocusRequest.Target) {
@@ -690,7 +691,6 @@ struct Explorer: View {
         selectedHistoryID = entry.id
         setSelectedPlace(item)
         focusMap(.place(entry.point.coordinate))
-        navigate(to: item)
     }
 
     private func saveRecent(_ entry: Destination) {
@@ -1024,7 +1024,8 @@ private struct Satellite: UIViewRepresentable {
     let place: MKMapItem?
     let route: TripRoute?
     let guidance: Guidance?
-    let focus: MapFocusRequest.Target
+    let focusRequest: MapFocusRequest
+    private var focus: MapFocusRequest.Target { focusRequest.target }
     let visiblePOICoordinate: CLLocationCoordinate2D?
     let showsPerspective: Bool
 
@@ -1041,6 +1042,7 @@ private struct Satellite: UIViewRepresentable {
     let showTrafficLayer: Bool
     let northReset: Int
     let navigationNorthUp: Bool
+    let reduceMotion: Bool
     let attributionInset: CGFloat
     let onRecenterVisibility: (Bool) -> Void
     let onHeadingChange: (CLLocationDirection) -> Void
@@ -1063,10 +1065,13 @@ private struct Satellite: UIViewRepresentable {
         var onVisibility: ((Bool) -> Void)?
         var onHeadingChange: ((CLLocationDirection) -> Void)?
         var lastNorthReset: Int?
+        var lastFocusRequestID: UUID?
         var navigationNorthUp = false
         private var reportedHeading: CLLocationDirection?
         var onAutomaticRecenter: (() -> Void)?
         private var automaticReturn: Task<Void, Never>?
+        private var cameraAnimationDeadline: CFTimeInterval = 0
+        var isAnimatingCamera: Bool { CACurrentMediaTime() < cameraAnimationDeadline }
         private var touchingMap = false
         private var completedLine: MKPolyline?
         private var remainingLine: MKPolyline?
@@ -1229,7 +1234,7 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
-            guard route != nil, following, !touchingMap, !mapView.bounds.isEmpty,
+            guard route != nil, following, !touchingMap, !isAnimatingCamera, !mapView.bounds.isEmpty,
                   navigationViewport != mapView.bounds || navigationFramingOffset == nil else { return }
             if let navigationPose {
                 showNavigationPose(navigationPose, on: mapView)
@@ -1288,6 +1293,55 @@ private struct Satellite: UIViewRepresentable {
             camera.centerCoordinate = MKMapPoint(x: x, y: y).coordinate
         }
 
+        func cancelAutomaticReturn() {
+            automaticReturn?.cancel()
+            automaticReturn = nil
+        }
+
+        func clearCameraAnimation(on map: MKMapView? = nil) {
+            cameraAnimationDeadline = 0
+            if let map, !showsPerspective {
+                map.isPitchEnabled = false
+            }
+        }
+
+        func resetNavigationState() {
+            stopNavigationCamera()
+            cancelAutomaticReturn()
+            filteredSpeed = nil
+            stoppedSince = nil
+            lastNavigationFix = nil
+            navigationHeading = nil
+            navigationPose = nil
+            navigationFramingOffset = nil
+            navigationFramingDistance = nil
+        }
+
+        private func applyCamera(_ camera: MKMapCamera, on map: MKMapView, animated: Bool) {
+            let targetCamera = (camera.copy() as? MKMapCamera) ?? camera
+            if targetCamera.pitch > 0.1 || showsPerspective {
+                map.isPitchEnabled = true
+            }
+            if !animated {
+                cameraAnimationDeadline = 0
+                map.setCamera(targetCamera, animated: false)
+                map.isPitchEnabled = showsPerspective
+                return
+            }
+            cameraAnimationDeadline = CACurrentMediaTime() + 0.85
+            map.setCamera(targetCamera, animated: true)
+            if !showsPerspective {
+                if abs(map.camera.pitch) < 0.1 {
+                    map.isPitchEnabled = false
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.95) { [weak self, weak map] in
+                        guard let self, let map, !self.showsPerspective, !self.isAnimatingCamera else { return }
+                        map.isPitchEnabled = false
+                    }
+                }
+            }
+        }
+
         func anchorCamera(on map: MKMapView, to camera: MKMapCamera, frameUser: Bool = true) {
             let target = camera.centerCoordinate
             if frameUser { frameLocation(camera, on: map) }
@@ -1296,10 +1350,45 @@ private struct Satellite: UIViewRepresentable {
             locationAnchor = CLLocation(latitude: target.latitude, longitude: target.longitude)
         }
 
+        func moveCamera(on map: MKMapView, to camera: MKMapCamera, frameUser: Bool, animated: Bool) {
+            let target = camera.centerCoordinate
+            if frameUser {
+                frameLocation(camera, on: map)
+                locationAnchor = CLLocation(latitude: target.latitude, longitude: target.longitude)
+                if route != nil {
+                    navigationPose = NavigationPose(point: MKMapPoint(target),
+                                                    heading: camera.heading,
+                                                    distance: camera.centerCoordinateDistance)
+                    navigationHeading = camera.heading
+                }
+            }
+            applyCamera(camera, on: map, animated: animated)
+        }
+
+        func animatePerspectiveChange(on map: MKMapView, animated: Bool) {
+            stopNavigationCamera()
+            navigationFramingOffset = nil
+            if following, route != nil, let pose = navigationPose {
+                let camera = MKMapCamera(lookingAtCenter: pose.point.coordinate,
+                                         fromDistance: pose.distance,
+                                         pitch: showsPerspective ? Satellite.navigationPitch : 0,
+                                         heading: pose.heading)
+                frameLocation(camera, on: map)
+                applyCamera(camera, on: map, animated: animated)
+            } else {
+                let camera = (map.camera.copy() as? MKMapCamera) ?? map.camera
+                camera.pitch = showsPerspective ? Satellite.navigationPitch : 0
+                if following, route == nil, let anchor = locationAnchor?.coordinate {
+                    camera.centerCoordinate = anchor
+                    frameLocation(camera, on: map)
+                }
+                applyCamera(camera, on: map, animated: animated)
+            }
+        }
+
         func resetNorth(on map: MKMapView) {
             stopNavigationCamera()
-            automaticReturn?.cancel()
-            automaticReturn = nil
+            cancelAutomaticReturn()
             let camera = (map.camera.copy() as? MKMapCamera) ?? map.camera
             camera.heading = 0
             if following, let target = locationAnchor?.coordinate {
@@ -1310,7 +1399,7 @@ private struct Satellite: UIViewRepresentable {
             if let navigationPose {
                 self.navigationPose = NavigationPose(point: navigationPose.point, heading: 0, distance: navigationPose.distance)
             }
-            map.setCamera(camera, animated: true)
+            applyCamera(camera, on: map, animated: true)
             reportedHeading = 0
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.reportedHeading == 0 else { return }
@@ -1323,7 +1412,7 @@ private struct Satellite: UIViewRepresentable {
             guard following, let pose = navigationPose else {
                 let camera = (map.camera.copy() as? MKMapCamera) ?? map.camera
                 camera.heading = heading
-                map.setCamera(camera, animated: true)
+                applyCamera(camera, on: map, animated: true)
                 return
             }
 
@@ -1333,7 +1422,7 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func followLocation(on map: MKMapView, to camera: MKMapCamera) {
-            guard !touchingMap else { return }
+            guard !touchingMap, !isAnimatingCamera else { return }
             let point = camera.centerCoordinate
             let target = CLLocation(latitude: point.latitude, longitude: point.longitude)
             guard locationAnchor.map({ target.distance(from: $0) >= 5 }) ?? true else { return }
@@ -1348,7 +1437,7 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func updateNavigationCamera(on map: MKMapView) {
-            guard !isFirstUpdate, following, !touchingMap, route != nil, !map.bounds.isEmpty else { return }
+            guard !isFirstUpdate, following, !touchingMap, !isAnimatingCamera, route != nil, !map.bounds.isEmpty else { return }
             guard let position = map.userLocation.location,
                   (0...45).contains(position.horizontalAccuracy),
                   abs(position.timestamp.timeIntervalSinceNow) < 5,
@@ -1440,10 +1529,10 @@ private struct Satellite: UIViewRepresentable {
 
         func observeTouch(in map: MKMapView, touching: Bool, moved: Bool) {
             touchingMap = touching
-            automaticReturn?.cancel()
-            automaticReturn = nil
+            cancelAutomaticReturn()
 
             if touching {
+                clearCameraAnimation(on: map)
                 stopNavigationCamera()
                 if moved && !manuallyExploring {
                     following = false
@@ -1451,10 +1540,10 @@ private struct Satellite: UIViewRepresentable {
                     if route != nil { updateNavigationMarker(on: map) }
                     updateVisibility(map)
                 }
-            } else if manuallyExploring {
+            } else if manuallyExploring, route != nil {
                 automaticReturn = Task { @MainActor [weak self, weak map] in
                     do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
-                    guard let self, self.manuallyExploring, !self.touchingMap,
+                    guard let self, self.manuallyExploring, self.route != nil, !self.touchingMap,
                           map?.window?.windowScene?.activationState == .foregroundActive else { return }
                     self.onAutomaticRecenter?()
                 }
@@ -1463,8 +1552,8 @@ private struct Satellite: UIViewRepresentable {
 
         func disconnect() {
             stopNavigationCamera()
-            automaticReturn?.cancel()
-            automaticReturn = nil
+            cancelAutomaticReturn()
+            cameraAnimationDeadline = 0
             onVisibility = nil
             onHeadingChange = nil
             onAutomaticRecenter = nil
@@ -1473,7 +1562,7 @@ private struct Satellite: UIViewRepresentable {
 
         func updateVisibility(_ map: MKMapView) {
             let visible: Bool
-            if manuallyExploring && !following, let origin {
+            if !following, let origin {
                 let userCoordinate = map.userLocation.location?.coordinate ?? origin
                 let point = map.convert(userCoordinate, toPointTo: map)
                 let anchor = userScreenPoint(in: map)
@@ -1492,6 +1581,16 @@ private struct Satellite: UIViewRepresentable {
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
             guard !applyingNavigationPose else { return }
+            if route != nil { updateNavigationMarker(on: mapView) }
+            reportHeading(mapView.camera.heading)
+            updateVisibility(mapView)
+        }
+
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            cameraAnimationDeadline = 0
+            if !showsPerspective && mapView.isPitchEnabled {
+                mapView.isPitchEnabled = false
+            }
             if route != nil { updateNavigationMarker(on: mapView) }
             reportHeading(mapView.camera.heading)
             updateVisibility(mapView)
@@ -1596,6 +1695,7 @@ private struct Satellite: UIViewRepresentable {
         map.addGestureRecognizer(touchObserver)
         map.delegate = context.coordinator
         context.coordinator.lastNorthReset = northReset
+        context.coordinator.lastFocusRequestID = focusRequest.id
         context.coordinator.navigationNorthUp = navigationNorthUp
         map.selectableMapFeatures = [.pointsOfInterest]
         map.addGestureRecognizer(UILongPressGestureRecognizer(target: context.coordinator,
@@ -1608,9 +1708,21 @@ private struct Satellite: UIViewRepresentable {
         let trafficChanged = state.showingTraffic != showTrafficLayer
         let perspectiveChanged = state.showsPerspective != showsPerspective
         guard trafficChanged || perspectiveChanged else { return }
-        let previousCamera = map.camera
+        if state.showingTraffic == nil {
+            state.showsPerspective = showsPerspective
+            map.isPitchEnabled = showsPerspective
+            if showTrafficLayer {
+                let configuration = MKHybridMapConfiguration(elevationStyle: .realistic)
+                configuration.showsTraffic = true
+                map.preferredConfiguration = configuration
+            } else {
+                map.mapType = .hybridFlyover
+            }
+            state.showingTraffic = showTrafficLayer
+            return
+        }
+        let previousCamera = (map.camera.copy() as? MKMapCamera) ?? map.camera
         state.showsPerspective = showsPerspective
-        map.isPitchEnabled = showsPerspective
         if trafficChanged {
             if showTrafficLayer {
                 let configuration = MKHybridMapConfiguration(elevationStyle: .realistic)
@@ -1619,15 +1731,12 @@ private struct Satellite: UIViewRepresentable {
             } else {
                 map.mapType = .hybridFlyover
             }
-        }
-        if state.showingTraffic != nil {
-            if perspectiveChanged {
-                previousCamera.pitch = showsPerspective ? Self.navigationPitch : 0
-            }
             map.setCamera(previousCamera, animated: false)
         }
         state.showingTraffic = showTrafficLayer
-        if perspectiveChanged { state.updatePerspectiveFraming(on: map) }
+        if perspectiveChanged {
+            state.animatePerspectiveChange(on: map, animated: !reduceMotion)
+        }
     }
 
     private func camera(at point: CLLocationCoordinate2D, distance: CLLocationDistance = 750) -> MKMapCamera {
@@ -1652,6 +1761,10 @@ private struct Satellite: UIViewRepresentable {
     func updateUIView(_ host: UIView, context: Context) {
         guard let map = host.subviews.first as? MKMapView else { return }
         let state = context.coordinator
+        let firstUpdate = state.isFirstUpdate
+        let hasNewFocusRequest = !firstUpdate && state.lastFocusRequestID != focusRequest.id
+        state.lastFocusRequestID = focusRequest.id
+        let perspectiveChanged = !firstUpdate && state.showsPerspective != showsPerspective
         let navigationOrientationChanged = state.navigationNorthUp != navigationNorthUp
         state.navigationNorthUp = navigationNorthUp
         updateMapStyle(map, state: state)
@@ -1673,11 +1786,6 @@ private struct Satellite: UIViewRepresentable {
         state.origin = origin
         state.guidance = guidance
         state.onPick = onPick
-        let previousPlace = state.place?.placemark.coordinate
-        let selectedPlace = place?.placemark.coordinate
-        let changedTarget = state.place !== place &&
-            (previousPlace?.latitude != selectedPlace?.latitude ||
-             previousPlace?.longitude != selectedPlace?.longitude)
         if state.place !== place {
             state.place = place
             if let oldPin = state.pin { map.removeAnnotation(oldPin) }
@@ -1689,15 +1797,22 @@ private struct Satellite: UIViewRepresentable {
                 state.pin = pin
                 map.addAnnotation(pin)
             }
+        } else if hasNewFocusRequest, let pin = state.pin, let place {
+            let coordinate = visiblePOICoordinate ?? focus.placeCoordinate ?? place.placemark.coordinate
+            if pin.coordinate.latitude != coordinate.latitude || pin.coordinate.longitude != coordinate.longitude {
+                pin.coordinate = coordinate
+            }
         }
         if let pin = state.pin, pin.title != (pinTitle ?? place?.name) {
             pin.title = pinTitle ?? place?.name
         }
-        let firstUpdate = state.isFirstUpdate
         let endingNavigation = state.route != nil && route == nil
+        let startingNavigation = state.route == nil && route != nil
         if endingNavigation {
             state.following = false
-            state.stopNavigationCamera()
+            state.resetNavigationState()
+        } else if startingNavigation {
+            state.resetNavigationState()
         }
         if state.route !== route {
             state.route = route
@@ -1712,21 +1827,31 @@ private struct Satellite: UIViewRepresentable {
             if case .location = focus {
                 state.following = true
             }
-        } else if changedTarget && route == nil && place == nil {
-            state.following = true
+        } else if hasNewFocusRequest {
+            state.cancelAutomaticReturn()
+            state.stopNavigationCamera()
             state.manuallyExploring = false
-            state.anchorCamera(on: map, to: camera(at: origin, distance: 450))
+            if case .location = focus {
+                state.following = true
+                state.moveCamera(on: map, to: requestedCamera(), frameUser: true, animated: !reduceMotion)
+            } else if case let .place(target) = focus {
+                state.following = false
+                state.moveCamera(on: map, to: camera(at: target), frameUser: false, animated: !reduceMotion)
+            }
         } else if marginsChanged, route == nil, place != nil, !state.manuallyExploring,
-                  let target = focus.placeCoordinate,
-                  MKMapPoint(map.camera.centerCoordinate).distance(to: MKMapPoint(target)) > 1 {
-            map.setCenter(target, animated: false)
+                  let target = focus.placeCoordinate {
+            if state.isAnimatingCamera {
+                state.moveCamera(on: map, to: camera(at: target), frameUser: false, animated: !reduceMotion)
+            } else if MKMapPoint(map.camera.centerCoordinate).distance(to: MKMapPoint(target)) > 1 {
+                map.setCenter(target, animated: !reduceMotion)
+            }
         }
 
         if shouldResetNorth {
             state.resetNorth(on: map)
         } else if !firstUpdate, navigationOrientationChanged, route != nil {
             state.updateNavigationOrientation(on: map)
-        } else if !firstUpdate, state.following, visiblePOICoordinate == nil {
+        } else if !firstUpdate, !hasNewFocusRequest, !perspectiveChanged, state.following, visiblePOICoordinate == nil {
             if route != nil {
                 state.updateNavigationCamera(on: map)
             } else {

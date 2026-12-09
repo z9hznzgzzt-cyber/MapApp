@@ -116,6 +116,49 @@ final class SearchUITests: XCTestCase {
         XCTAssertTrue(open.waitForExistence(timeout: 5))
     }
 
+    func testTappingRecentOpensPlaceDetailWithoutNavigating() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-hasCompletedIntroduction", "YES", "-AppleLanguages", "(pt-BR)",
+                               "-AppleLocale", "pt_BR"]
+        app.launch()
+
+        let open = app.buttons["open-map-search"]
+        XCTAssertTrue(open.waitForExistence(timeout: 35))
+        open.tap()
+
+        let field = app.textFields["map-search-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        let keyboardTip = app.buttons.matching(NSPredicate(format: "label IN %@", ["Continue", "Continuar"])).firstMatch
+        if keyboardTip.waitForExistence(timeout: 6) { keyboardTip.tap() }
+
+        let firstRecent = app.staticTexts["Café da Praça"].firstMatch
+        XCTAssertTrue(firstRecent.waitForExistence(timeout: 10))
+        XCTAssertTrue(firstRecent.isHittable)
+        firstRecent.tap()
+
+        let goButton = app.buttons["place-go-button"]
+        let closeButton = app.buttons["place-close-button"]
+        XCTAssertTrue(goButton.waitForExistence(timeout: 15))
+        XCTAssertTrue(goButton.isHittable)
+        XCTAssertFalse(app.buttons["Encerrar navegação"].exists)
+
+        let perspective = app.buttons["Modo de visualização do mapa"]
+        XCTAssertTrue(perspective.waitForExistence(timeout: 5))
+        XCTAssertTrue(perspective.isHittable)
+        let initialMode = perspective.value as? String
+        XCTAssertNotNil(initialMode)
+        perspective.tap()
+        let toggledExpectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value != %@", initialMode ?? ""),
+            object: perspective
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [toggledExpectation], timeout: 5), .completed)
+
+        closeButton.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+    }
+
     private func capture(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
