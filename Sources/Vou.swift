@@ -502,6 +502,10 @@ struct Explorer: View {
         hasMapKitPlaceItem = true
         focusMap(.place(item.placemark.coordinate))
         results = []
+
+        var entry = Destination(item, name: item.name ?? "Local selecionado", details: Destination.Details(item: item))
+        entry.lastVisited = Date()
+        saveRecent(entry)
     }
 
     private func tripFooter(_ trip: TripRoute, _ guide: Guidance) -> some View {
@@ -693,8 +697,17 @@ struct Explorer: View {
         focusMap(.place(entry.point.coordinate))
     }
 
-    private func saveRecent(_ entry: Destination) {
-        let history = [entry] + recent.filter { $0.id != entry.id }
+    private func saveRecent(_ destination: Destination) {
+        var entry = destination
+        let previous = recent
+        if let details = previous.first(where: { $0.id == entry.id && $0.name == entry.name })?.details {
+            if entry.details == nil {
+                entry.details = details
+            } else {
+                entry.details?.fillMissing(from: details)
+            }
+        }
+        let history = [entry] + previous.filter { $0.id != entry.id }
         if let data = try? JSONEncoder().encode(history) { recentData = data }
     }
 
@@ -1226,13 +1239,6 @@ private struct Satellite: UIViewRepresentable {
             }
         }
 
-        func updatePerspectiveFraming(on map: MKMapView) {
-            navigationFramingOffset = nil
-            if following, route != nil, let navigationPose {
-                showNavigationPose(navigationPose, on: map)
-            }
-        }
-
         func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
             guard route != nil, following, !touchingMap, !isAnimatingCamera, !mapView.bounds.isEmpty,
                   navigationViewport != mapView.bounds || navigationFramingOffset == nil else { return }
@@ -1254,6 +1260,9 @@ private struct Satellite: UIViewRepresentable {
         private func frameLocation(_ camera: MKMapCamera, on map: MKMapView) {
             guard !map.bounds.isEmpty else { return }
 
+            let flatView = camera.pitch < 0.1
+            if flatView && route == nil { return }
+
             let distance = camera.centerCoordinateDistance
             if navigationViewport != map.bounds || abs(navigationBottomInset - navigationControlsInset) > 1 {
                 navigationViewport = map.bounds
@@ -1263,7 +1272,9 @@ private struct Satellite: UIViewRepresentable {
             if let offset = navigationFramingOffset, let previousDistance = navigationFramingDistance, previousDistance > 0 {
                 navigationFramingOffset = offset * distance / previousDistance
             }
-            var offset = route == nil ? distance * 0.34 : navigationFramingOffset ?? distance * 0.15
+            // A pitched camera's fallback can put the location outside the flat map.
+            let navigationFallback = flatView ? 0 : distance * 0.15
+            var offset = route == nil ? distance * 0.34 : navigationFramingOffset ?? navigationFallback
             if route == nil || navigationFramingOffset == nil {
                 let currentCamera = map.camera
                 let screenCenter = map.convert(currentCamera.centerCoordinate, toPointTo: map)
@@ -1368,22 +1379,24 @@ private struct Satellite: UIViewRepresentable {
         func animatePerspectiveChange(on map: MKMapView, animated: Bool) {
             stopNavigationCamera()
             navigationFramingOffset = nil
-            if following, route != nil, let pose = navigationPose {
-                let camera = MKMapCamera(lookingAtCenter: pose.point.coordinate,
-                                         fromDistance: pose.distance,
-                                         pitch: showsPerspective ? Satellite.navigationPitch : 0,
-                                         heading: pose.heading)
-                frameLocation(camera, on: map)
-                applyCamera(camera, on: map, animated: animated)
-            } else {
-                let camera = (map.camera.copy() as? MKMapCamera) ?? map.camera
-                camera.pitch = showsPerspective ? Satellite.navigationPitch : 0
-                if following, route == nil, let anchor = locationAnchor?.coordinate {
-                    camera.centerCoordinate = anchor
-                    frameLocation(camera, on: map)
+            navigationFramingDistance = nil
+
+            let camera = (map.camera.copy() as? MKMapCamera) ?? map.camera
+            camera.pitch = showsPerspective ? Satellite.navigationPitch : 0
+            if following {
+                if route != nil, let pose = navigationPose {
+                    camera.centerCoordinate = pose.point.coordinate
+                    camera.centerCoordinateDistance = pose.distance
+                    camera.heading = pose.heading
+                } else if let location = map.userLocation.location ?? locationAnchor {
+                    camera.centerCoordinate = location.coordinate
+                    if route == nil { locationAnchor = location }
+                } else if let origin {
+                    camera.centerCoordinate = origin
                 }
-                applyCamera(camera, on: map, animated: animated)
+                frameLocation(camera, on: map)
             }
+            applyCamera(camera, on: map, animated: animated)
         }
 
         func resetNorth(on map: MKMapView) {
@@ -2199,6 +2212,21 @@ struct Destination: Codable, Identifiable {
             state = placemark.administrativeArea ?? state
             postalCode = placemark.postalCode ?? postalCode
             country = placemark.country ?? country
+        }
+
+        mutating func fillMissing(from saved: Self) {
+            address = address ?? saved.address
+            categoryName = categoryName ?? saved.categoryName
+            categoryIcon = categoryIcon ?? saved.categoryIcon
+            pointOfInterestCategory = pointOfInterestCategory ?? saved.pointOfInterestCategory
+            street = street ?? saved.street
+            neighborhood = neighborhood ?? saved.neighborhood
+            city = city ?? saved.city
+            state = state ?? saved.state
+            postalCode = postalCode ?? saved.postalCode
+            country = country ?? saved.country
+            phoneNumber = phoneNumber ?? saved.phoneNumber
+            websiteURL = websiteURL ?? saved.websiteURL
         }
 
         var legacyCity: String? {
