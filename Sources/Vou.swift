@@ -1759,8 +1759,10 @@ private struct Satellite: UIViewRepresentable {
         func resetNavigationState() {
             stopNavigationCamera()
             cancelAutomaticReturn()
-            filteredSpeed = nil
-            stoppedSince = nil
+            navigationZoom = NavigationCameraZoom()
+            maneuverPreview = nil
+            cachedManeuverFraming = nil
+            maneuverHeadingOffset = 0
             lastNavigationFix = nil
             navigationHeading = nil
             navigationPose = nil
@@ -1809,7 +1811,8 @@ private struct Satellite: UIViewRepresentable {
                 if route != nil {
                     navigationPose = NavigationPose(point: MKMapPoint(target),
                                                     heading: camera.heading,
-                                                    distance: camera.centerCoordinateDistance)
+                                                    distance: camera.centerCoordinateDistance,
+                                                    pitch: camera.pitch)
                     navigationHeading = camera.heading
                 }
             }
