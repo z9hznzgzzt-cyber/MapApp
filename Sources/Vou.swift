@@ -123,6 +123,7 @@ struct Explorer: View {
     @State private var query = ""
     @State private var results: [MKMapItem] = []
     @State private var place: MKMapItem?
+    @State private var alternatives: [TripRoute] = []
     @State private var preview: TripRoute?
     @State private var route: TripRoute?
     @State private var message = ""
@@ -168,6 +169,8 @@ struct Explorer: View {
                     Satellite(
                         location: fix,
                         place: place,
+                        alternatives: alternatives,
+                        choosePreview: { preview = $0 },
                         preview: preview,
                         route: route,
                         guidance: guidance,
@@ -226,16 +229,6 @@ struct Explorer: View {
                     while !Task.isCancelled {
                         do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
                         if network.available && waitingForSearch { lookup() }
-                    }
-                }
-                .overlay {
-                    if let preview {
-                        let minutes = max(1, Int((preview.expectedTravelTime / 60).rounded()))
-                        let distance = MKDistanceFormatter().string(fromDistance: preview.previewDistance)
-                        Text("\(minutes) min · \(distance)")
-                            .font(.headline).padding(.horizontal, 14).padding(.vertical, 8)
-                            .mapGlass(Capsule()).padding(.bottom, bottomPanelHeight)
-                            .allowsHitTesting(false)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
@@ -847,6 +840,7 @@ struct Explorer: View {
             return
         }
         if offline {
+            alternatives = [cached]
             preview = cached
             message = ""
             return
@@ -946,6 +940,7 @@ struct Explorer: View {
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: fix.coordinate))
         request.destination = item
         request.transportType = .automobile
+        request.requestsAlternateRoutes = !replacingRoute
         let ticket = generation
         let job = MKDirections(request: request)
         directions = job
@@ -977,7 +972,10 @@ struct Explorer: View {
             }
             let trip = TripRoute(replacement, destination: entry)
             if replacingRoute { activate(trip, replacingRoute: true) }
-            else { preview = trip }
+            else {
+                alternatives = [trip] + (response?.routes.dropFirst().prefix(2).map { TripRoute($0, destination: entry) } ?? [])
+                preview = trip
+            }
         }
     }
 
@@ -1291,6 +1289,8 @@ private struct Satellite: UIViewRepresentable {
     let location: CLLocation
     private var origin: CLLocationCoordinate2D { location.coordinate }
     let place: MKMapItem?
+    let alternatives: [TripRoute]
+    let choosePreview: (TripRoute) -> Void
     let preview: TripRoute?
     let route: TripRoute?
     let guidance: Guidance?
@@ -1322,6 +1322,7 @@ private struct Satellite: UIViewRepresentable {
         var onPick: ((CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void)?
         var pin: MKPointAnnotation?
         var place: MKMapItem?
+        let previewRoutes = PreviewRoutes()
         var preview: TripRoute?
         var previewSize = CGSize.zero
         var previewInset: CGFloat = 0
@@ -2051,6 +2052,7 @@ private struct Satellite: UIViewRepresentable {
         }
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+            previewRoutes.layout(mapView)
             guard !applyingNavigationPose else { return }
             if route != nil { updateNavigationMarker(on: mapView) }
             reportHeading(mapView.camera.heading)
@@ -2122,6 +2124,7 @@ private struct Satellite: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
+            if let renderer = previewRoutes.renderer(polyline) { return renderer }
             let line = MKPolylineRenderer(polyline: polyline)
             let isRemaining = polyline === remainingLine
             line.strokeColor = isRemaining ? .systemCyan : UIColor(red: 0.10, green: 0.34, blue: 0.40, alpha: 1)
@@ -2164,6 +2167,9 @@ private struct Satellite: UIViewRepresentable {
             coordinator?.observeTouch(in: map, touching: touching, moved: moved)
         }
         map.addGestureRecognizer(touchObserver)
+        let previewTap = UITapGestureRecognizer(target: context.coordinator.previewRoutes, action: #selector(PreviewRoutes.tap(_:)))
+        previewTap.cancelsTouchesInView = false
+        map.addGestureRecognizer(previewTap)
         map.delegate = context.coordinator
         context.coordinator.lastNorthReset = northReset
         context.coordinator.lastFocusRequestID = focusRequest.id
@@ -2285,18 +2291,21 @@ private struct Satellite: UIViewRepresentable {
                 state.following = false
                 state.stopNavigationCamera()
                 state.cancelAutomaticReturn()
-                state.replaceRouteLines(on: map, with: preview, fraction: 0)
+
             }
+            state.previewRoutes.choose = choosePreview
+            let rect = state.previewRoutes.update(alternatives, selection: preview, map: map, bottom: bottomInset)
             if changed || state.previewSize != map.bounds.size || state.previewInset != bottomInset {
                 state.previewSize = map.bounds.size
                 state.previewInset = bottomInset
-                map.setVisibleMapRect(preview.polyline.boundingMapRect,
+                map.setVisibleMapRect(rect,
                     edgePadding: UIEdgeInsets(top: 96, left: 40, bottom: bottomInset + 20, right: 40),
                     animated: !reduceMotion)
             }
             return
         }
         if state.preview != nil {
+            state.previewRoutes.clear(map)
             state.preview = nil
             state.replaceRouteLines(on: map, with: nil, fraction: 0)
         }
