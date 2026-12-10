@@ -555,6 +555,8 @@ struct Explorer: View {
             }),
             container: container,
             recent: destinations,
+            plannedTrips: planner.trips,
+            deletePlanned: planner.remove,
             previousQueries: recentQueries,
             resumable: destinations.first { $0.id == activeDestination },
             results: results,

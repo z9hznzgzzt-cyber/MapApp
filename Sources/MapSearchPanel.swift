@@ -49,6 +49,8 @@ struct MapSearchPanel: View {
     @Binding var query: String
     let container: CGRect
     let recent: [Destination]
+    let plannedTrips: [PlannedTrip]
+    let deletePlanned: (PlannedTrip) -> Void
     let previousQueries: [String]
     let resumable: Destination?
     let results: [MKMapItem]
@@ -422,7 +424,33 @@ struct MapSearchPanel: View {
             }
         }
 
-        if recent.isEmpty {
+        let future = plannedTrips.filter { $0.departure > Date() }
+        if !future.isEmpty {
+            Section {
+                ForEach(future) { plan in
+                    HStack(spacing: 12) {
+                        Image(systemName: plan.destination.details?.categoryIcon ?? "mappin.circle")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(plan.destination.name).font(.subheadline.weight(.semibold))
+                            if let subtitle = plan.destination.recentSubtitle {
+                                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                            let time = plan.time.formatted(date: Calendar.current.isDateInToday(plan.time) ? .omitted : .abbreviated, time: .shortened)
+                            Text(plan.byArrival ? "Programado para chegar às \(time)" : "Programado para sair às \(time)").font(.caption)
+                        }
+                    }
+                    .listRowBackground(rowBackground)
+                    .swipeActions {
+                        Button(role: .destructive) { deletePlanned(plan) } label: {
+                            Label(SearchCopy.text("Apagar"), systemImage: "trash")
+                        }
+                    }
+                }
+            } header: {
+                VStack(alignment: .leading) { recentHeading; sectionTitle("Futuras") }
+            }
+        }
+        if recent.isEmpty && future.isEmpty {
             Section {
                 Text(SearchCopy.text("Nenhum destino recente."))
                     .foregroundStyle(.secondary)
@@ -441,7 +469,7 @@ struct MapSearchPanel: View {
                     }
                 } header: {
                     VStack(alignment: .leading, spacing: compactForKeyboard ? 4 : 8) {
-                        if period == RecentPeriod.allCases.first(where: { groups[$0] != nil }) {
+                        if future.isEmpty && period == RecentPeriod.allCases.first(where: { groups[$0] != nil }) {
                             recentHeading
                         }
                         sectionTitle(period.rawValue)
