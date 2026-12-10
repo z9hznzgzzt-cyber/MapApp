@@ -124,6 +124,7 @@ struct Explorer: View {
     @State private var results: [MKMapItem] = []
     @State private var place: MKMapItem?
     @State private var showRouteOptions = false
+    @StateObject private var planner = TripPlanner()
     @State private var showTripSchedule = false
     @AppStorage("routeAvoidTolls") private var avoidTolls = false
     @AppStorage("routeAvoidHighways") private var avoidHighways = false
@@ -199,6 +200,21 @@ struct Explorer: View {
                     )
                 }
                 .ignoresSafeArea()
+                .alert("Viagem programada", isPresented: Binding(get: { planner.notice != nil }, set: { if !$0 { planner.notice = nil } })) {
+                    Button("OK") { planner.notice = nil }
+                } message: { Text(planner.notice ?? "") }
+                .sheet(isPresented: $showTripSchedule) {
+                    if let preview {
+                        TripScheduleSheet(trip: preview) { planned in
+                            guard planner.save(planned) else { return }
+                            showTripSchedule = false
+                            self.preview = nil
+                            query = ""
+                            lookup()
+                            setSearchPanelExpanded(true)
+                        }
+                    }
+                }
                 .sheet(isPresented: $showRouteOptions) { routeOptions }
                 .sheet(isPresented: $showsSettings) { NavigationSettings() }
                 .onChange(of: speechEnabled) { enabled in
