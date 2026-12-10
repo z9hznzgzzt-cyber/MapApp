@@ -1,9 +1,19 @@
 # Overlane 1.12
 
-Foco da 1.12: experiência durante a navegação. CarPlay previsto para a 1.2. Versao 1.12.0, build 19 preparada. Pendente compilar, testar a busca no simulador e validar a camera em movimento no iPhone. O botão Ir apresenta a prévia de rota antes de iniciar a viagem. Validar enquadramento, cancelamento e início no simulador.
+## Escopo e estado atual
+
+- **1.12:** melhorar a UI e a UX da navegação, incluindo a prévia antes da viagem. CarPlay está previsto para a 1.2.
+- **No código:** prévia de rota em `0448fb9`. A cópia de trabalho inclui ajustes de Liquid Glass e a camada nativa de trânsito. A cor base é azul-claro. Colorir o traçado por intensidade depende de dados de congestionamento por segmento.
+- **Compilado:** versão 1.12.0, build 19 preparada no projeto. IPA pendente.
+- **Confirmado no iPhone:** validação da 1.12 pendente.
+
+## Próximo passo
+
+Compilar e conferir a prévia de uma rota longa, o retorno à ficha pelo X e o início da orientação. Em seguida, validar a câmera em movimento.
 
 | Data | Agente | Commit | Feito | Proximo passo |
 |---|---|---|---|---|
+| 10/12/2026 | Codex | `0448fb9` | Prévia implementada; escopo de UI e UX registrado. | Validar no simulador. |
 | 10/12/2026 | Codex | b5b7fe8 + d969d02 | Integracao local | Compilar e validar |
 
 # Handoff — `overlane-1.11` (Interface e UX)

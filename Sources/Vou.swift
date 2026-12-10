@@ -175,7 +175,7 @@ struct Explorer: View {
                         visiblePOICoordinate: route == nil ? visiblePOICoordinate : nil,
                         showsPerspective: showsPerspective,
                         pinTitle: pinTitle,
-                        showTrafficLayer: showTrafficLayer,
+                        showTrafficLayer: preview != nil || showTrafficLayer,
                         northReset: northReset,
                         navigationNorthUp: navigationNorthUp,
                         reduceMotion: reduceMotion,
@@ -363,9 +363,19 @@ struct Explorer: View {
                 Text("Localização atual")
                 Spacer()
                 Button {
-                    preview = nil
-                    focusMap(.place(trip.destination.item.placemark.coordinate))
-                } label: { Image(systemName: "xmark.circle.fill") }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        preview = nil
+                    }
+                    focusMap(.place(visiblePOICoordinate ?? trip.destination.item.placemark.coordinate))
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 38, height: 38)
+                        .mapGlass(Circle(), interactive: true)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .accessibilityLabel("Fechar prévia")
             }
             Divider()
@@ -379,7 +389,9 @@ struct Explorer: View {
             } label: {
                 Text("Iniciar viagem").font(.headline).frame(maxWidth: .infinity).padding(12)
             }
-            .background(Color.yellow, in: Capsule()).foregroundStyle(.black)
+            .buttonStyle(.plain)
+            .foregroundStyle(.black)
+            .modifier(PreviewStartGlass())
         }
         .padding().mapGlass(RoundedRectangle(cornerRadius: 26)).padding(.horizontal, 12)
     }
@@ -1265,6 +1277,16 @@ private enum NavigationMarkerFraming {
     }
 }
 
+private struct PreviewStartGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.tint(.yellow).interactive(), in: Capsule())
+        } else {
+            content.background(Color.yellow, in: Capsule())
+        }
+    }
+}
+
 private struct Satellite: UIViewRepresentable {
     let location: CLLocation
     private var origin: CLLocationCoordinate2D { location.coordinate }
@@ -2085,7 +2107,7 @@ private struct Satellite: UIViewRepresentable {
             let ahead = MKPolyline(points: base.points(), count: base.pointCount)
             completedLine = base
             remainingLine = ahead
-            map.addOverlay(base, level: .aboveLabels)
+            map.addOverlay(base, level: preview == nil ? .aboveLabels : .aboveRoads)
             map.insertOverlay(ahead, above: base)
         }
 
