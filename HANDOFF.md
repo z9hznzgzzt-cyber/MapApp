@@ -3,16 +3,22 @@
 ## Escopo e estado atual
 
 - **1.12:** melhorar a UI e a UX da navegação, incluindo a prévia antes da viagem. CarPlay está previsto para a 1.2.
-- **No código:** prévia de rota em `0448fb9`. A cópia de trabalho inclui ajustes de Liquid Glass e a camada nativa de trânsito. A cor base é azul-claro. Colorir o traçado por intensidade depende de dados de congestionamento por segmento.
-- **Compilado:** versão 1.12.0, build 19 preparada no projeto. IPA pendente.
+- **No código:** revisão `18ce4c5`. Até três rotas selecionáveis, balões de tempo/distância, preferências de pedágio e rodovia, programação por saída ou chegada, Futuras e exclusão por gesto. O horário de saída usa a duração estimada na prévia. A autorização para alertas e som é solicitada ao programar o primeiro lembrete elegível. A viagem permanece salva se a autorização for negada.
+- **Compilado:** build 19 preparada no projeto. Compilação no Xcode do WSM e IPA pendentes.
 - **Confirmado no iPhone:** validação da 1.12 pendente.
 
 ## Próximo passo
 
-Compilar e conferir a prévia de uma rota longa, o retorno à ficha pelo X e o início da orientação. Em seguida, validar a câmera em movimento.
+No WSM, gerar o projeto com XcodeGen a partir de `project.yml` e abrir `MapApp.xcodeproj` no Xcode. Rodar o esquema MapApp e os testes de busca. No iPhone:
+1. Comparar uma, duas e três rotas, inclusive com trecho compartilhado; tocar em linhas e balões, girar e mover o mapa e verificar colisões.
+2. Alternar as preferências, fechar a prévia e iniciar pela alternativa escolhida. Conferir enquadramento, recálculo e voz.
+3. Programar por saída e chegada. Testar permissão concedida e negada, primeiro plano e tela bloqueada.
+4. Reabrir o app e apagar uma entre duas viagens ao mesmo local. Conferir o cancelamento do lembrete correspondente e a independência do histórico.
+5. Validar no painel a legibilidade com o teclado e em tamanhos de tela diferentes.
 
 | Data | Agente | Commit | Feito | Proximo passo |
 |---|---|---|---|---|
+| 10/12/2026 | Codex | `18ce4c5` | Implementação das etapas de prévia, planejamento e lembretes. Conferência estática e exemplos de horários e posições. | Compilar e testar no WSM/iPhone. |
 | 10/12/2026 | Codex | `0448fb9` | Prévia implementada; escopo de UI e UX registrado. | Validar no simulador. |
 | 10/12/2026 | Codex | b5b7fe8 + d969d02 | Integracao local | Compilar e validar |
 
