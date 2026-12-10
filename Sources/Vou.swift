@@ -4,10 +4,12 @@ import CoreLocation
 import Network
 import Combine
 import AVFoundation
+import UserNotifications
 import UIKit.UIGestureRecognizerSubclass
 
 @main
 struct VouApp: App {
+    @UIApplicationDelegateAdaptor(ReminderPresentation.self) private var reminderPresentation
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
@@ -18,6 +20,19 @@ struct VouApp: App {
                     UIApplication.shared.isIdleTimerDisabled = phase == .active
                 }
         }
+    }
+}
+
+final class ReminderPresentation: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completion([.banner, .sound])
     }
 }
 
@@ -1380,6 +1395,7 @@ private struct Satellite: UIViewRepresentable {
         var onPick: ((CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void)?
         var pin: MKPointAnnotation?
         var place: MKMapItem?
+        weak var previewTap: UITapGestureRecognizer?
         let previewRoutes = PreviewRoutes()
         var preview: TripRoute?
         var previewSize = CGSize.zero
@@ -2226,6 +2242,8 @@ private struct Satellite: UIViewRepresentable {
         }
         map.addGestureRecognizer(touchObserver)
         let previewTap = UITapGestureRecognizer(target: context.coordinator.previewRoutes, action: #selector(PreviewRoutes.tap(_:)))
+        context.coordinator.previewTap = previewTap
+        previewTap.isEnabled = false
         previewTap.cancelsTouchesInView = false
         map.addGestureRecognizer(previewTap)
         map.delegate = context.coordinator
@@ -2296,6 +2314,7 @@ private struct Satellite: UIViewRepresentable {
     func updateUIView(_ host: UIView, context: Context) {
         guard let map = host.subviews.first as? MKMapView else { return }
         let state = context.coordinator
+        state.previewTap?.isEnabled = preview != nil
         let firstUpdate = state.isFirstUpdate
         let hasNewFocusRequest = !firstUpdate && state.lastFocusRequestID != focusRequest.id
         state.lastFocusRequestID = focusRequest.id
