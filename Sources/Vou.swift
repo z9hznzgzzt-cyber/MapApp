@@ -123,6 +123,12 @@ struct Explorer: View {
     @State private var query = ""
     @State private var results: [MKMapItem] = []
     @State private var place: MKMapItem?
+    @State private var showRouteOptions = false
+    @State private var showTripSchedule = false
+    @AppStorage("routeAvoidTolls") private var avoidTolls = false
+    @AppStorage("routeAvoidHighways") private var avoidHighways = false
+    @State private var draftTolls = false
+    @State private var draftHighways = false
     @State private var alternatives: [TripRoute] = []
     @State private var preview: TripRoute?
     @State private var route: TripRoute?
@@ -193,6 +199,7 @@ struct Explorer: View {
                     )
                 }
                 .ignoresSafeArea()
+                .sheet(isPresented: $showRouteOptions) { routeOptions }
                 .sheet(isPresented: $showsSettings) { NavigationSettings() }
                 .onChange(of: speechEnabled) { enabled in
                     if !enabled { voice.reset() }
@@ -352,11 +359,19 @@ struct Explorer: View {
     private func previewPanel(_ trip: TripRoute) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Saída", systemImage: "location")
-                Text("Localização atual")
+                Button {
+                    draftTolls = avoidTolls
+                    draftHighways = avoidHighways
+                    showRouteOptions = true
+                } label: {
+                    Image(systemName: "gearshape").frame(width: 44, height: 44)
+                        .mapGlass(Circle(), interactive: true)
+                }
+                .buttonStyle(.plain).accessibilityLabel("Opções de rota")
                 Spacer()
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        cancelRouteRequest()
                         preview = nil
                     }
                     focusMap(.place(visiblePOICoordinate ?? trip.destination.item.placemark.coordinate))
@@ -371,11 +386,14 @@ struct Explorer: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Fechar prévia")
             }
+            Label("Saída · Localização atual", systemImage: "location")
             Divider()
             HStack {
                 Label("Chegada", systemImage: "mappin")
                 Text(trip.destination.name).fontWeight(.semibold)
             }
+            if !message.isEmpty { Text(message).font(.caption) }
+            HStack {
             Button {
                 preview = nil
                 activate(trip, replacingRoute: false)
@@ -385,8 +403,27 @@ struct Explorer: View {
             .buttonStyle(.plain)
             .foregroundStyle(.black)
             .modifier(PreviewStartGlass())
+            Button("Programar viagem") { showTripSchedule = true }
+                .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+                .foregroundStyle(.white).modifier(PreviewStartGlass(color: .blue))
+            }.disabled(busy)
         }
         .padding().mapGlass(RoundedRectangle(cornerRadius: 26)).padding(.horizontal, 12)
+    }
+
+    private var routeOptions: some View {
+        VStack(spacing: 16) {
+            Text("Opções de rota").font(.title2.bold())
+            Toggle("Evitar pedágios", isOn: $draftTolls)
+            Toggle("Evitar rodovias", isOn: $draftHighways)
+            Button("Concluir") {
+                showRouteOptions = false
+                guard let place, draftTolls != avoidTolls || draftHighways != avoidHighways else { return }
+                avoidTolls = draftTolls
+                avoidHighways = draftHighways
+                navigate(to: place)
+            }.buttonStyle(.borderedProminent)
+        }.padding(24).presentationDetents([.height(250)])
     }
 
     private var compassButton: some View {
@@ -940,6 +977,8 @@ struct Explorer: View {
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: fix.coordinate))
         request.destination = item
         request.transportType = .automobile
+        request.tollPreference = avoidTolls ? .avoid : .any
+        request.highwayPreference = avoidHighways ? .avoid : .any
         request.requestsAlternateRoutes = !replacingRoute
         let ticket = generation
         let job = MKDirections(request: request)
@@ -1276,11 +1315,12 @@ private enum NavigationMarkerFraming {
 }
 
 private struct PreviewStartGlass: ViewModifier {
+    var color: Color = .yellow
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.tint(.yellow).interactive(), in: Capsule())
+            content.glassEffect(.regular.tint(color).interactive(), in: Capsule())
         } else {
-            content.background(Color.yellow, in: Capsule())
+            content.background(color, in: Capsule())
         }
     }
 }
