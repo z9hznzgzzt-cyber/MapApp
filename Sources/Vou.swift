@@ -123,6 +123,7 @@ struct Explorer: View {
     @State private var query = ""
     @State private var results: [MKMapItem] = []
     @State private var place: MKMapItem?
+    @State private var preview: TripRoute?
     @State private var route: TripRoute?
     @State private var message = ""
     @State private var busy = false
@@ -167,6 +168,7 @@ struct Explorer: View {
                     Satellite(
                         location: fix,
                         place: place,
+                        preview: preview,
                         route: route,
                         guidance: guidance,
                         focusRequest: cameraRequest,
@@ -226,6 +228,16 @@ struct Explorer: View {
                         if network.available && waitingForSearch { lookup() }
                     }
                 }
+                .overlay {
+                    if let preview {
+                        let minutes = max(1, Int((preview.expectedTravelTime / 60).rounded()))
+                        let distance = MKDistanceFormatter().string(fromDistance: preview.previewDistance)
+                        Text("\(minutes) min · \(distance)")
+                            .font(.headline).padding(.horizontal, 14).padding(.vertical, 8)
+                            .mapGlass(Capsule()).padding(.bottom, bottomPanelHeight)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     VStack(alignment: .trailing, spacing: 12) {
                         if let guidance {
@@ -254,7 +266,9 @@ struct Explorer: View {
                     }.padding(.horizontal, 16).padding(.top, 8)
                 }
                 Group {
-                    if let trip = route, let guide = guidance {
+                    if let preview {
+                        previewPanel(preview)
+                    } else if let trip = route, let guide = guidance {
                         VStack(alignment: .trailing, spacing: 10) {
                             mapViewControls.padding(.trailing, 16)
                             tripFooter(trip, guide)
@@ -288,7 +302,7 @@ struct Explorer: View {
                 .tint(.white)
                 .zIndex(1)
 
-                if route == nil, let place {
+                if preview == nil, route == nil, let place {
                     VStack(alignment: .trailing, spacing: 10) {
                         if !placeExpanded {
                             mapViewControls
@@ -340,6 +354,34 @@ struct Explorer: View {
             }
             .onPreferenceChange(BottomPanelHeight.self) { bottomPanelHeight = $0 }
         }
+    }
+
+    private func previewPanel(_ trip: TripRoute) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Saída", systemImage: "location")
+                Text("Localização atual")
+                Spacer()
+                Button {
+                    preview = nil
+                    focusMap(.place(trip.destination.item.placemark.coordinate))
+                } label: { Image(systemName: "xmark.circle.fill") }
+                .accessibilityLabel("Fechar prévia")
+            }
+            Divider()
+            HStack {
+                Label("Chegada", systemImage: "mappin")
+                Text(trip.destination.name).fontWeight(.semibold)
+            }
+            Button {
+                preview = nil
+                activate(trip, replacingRoute: false)
+            } label: {
+                Text("Iniciar viagem").font(.headline).frame(maxWidth: .infinity).padding(12)
+            }
+            .background(Color.yellow, in: Capsule()).foregroundStyle(.black)
+        }
+        .padding().mapGlass(RoundedRectangle(cornerRadius: 26)).padding(.horizontal, 12)
     }
 
     private var compassButton: some View {
@@ -559,7 +601,7 @@ struct Explorer: View {
     }
 
     private func pickOnMap(_ point: CLLocationCoordinate2D, _ feature: MKMapFeatureAnnotation?) {
-        guard route == nil else { return }
+        guard route == nil, preview == nil else { return }
         setSearchPanelExpanded(false)
         generation += 1
         let ticket = generation
@@ -792,6 +834,11 @@ struct Explorer: View {
             message = unavailable
             return
         }
+        if offline {
+            preview = cached
+            message = ""
+            return
+        }
         var entry = selectedHistory ?? recent.first { $0.id == cached.destination.id } ?? cached.destination
         entry.lastVisited = Date()
         saveRecent(entry)
@@ -916,23 +963,25 @@ struct Explorer: View {
             } else {
                 entry.lastVisited = Date()
             }
-            saveRecent(entry)
             let trip = TripRoute(replacement, destination: entry)
-            let saved = trip.save()
-            activeDestination = saved ? entry.id : ""
-            if !saved { message = "Rota disponível nesta sessão. Não foi possível salvá-la para retomada." }
-            cancelTrafficETA()
-            lastETARequest = Date()
-            route = trip
-            if let route {
-                guidance = Guidance(route: route)
-                guidance?.update(fix)
-                if !replacingRoute { focusMap(.location) }
-                if let guidance {
-                    voice.begin(guidance, announcement: replacingRoute ? "Rota recalculada." : "Navegação iniciada.")
-                }
-            }
+            if replacingRoute { activate(trip, replacingRoute: true) }
+            else { preview = trip }
         }
+    }
+
+    private func activate(_ trip: TripRoute, replacingRoute: Bool) {
+        saveRecent(trip.destination)
+        let saved = trip.save()
+        activeDestination = saved ? trip.destination.id : ""
+        if !saved { message = "Rota disponível nesta sessão. Não foi possível salvá-la para retomada." }
+        cancelTrafficETA()
+        lastETARequest = Date()
+        route = trip
+        var guide = Guidance(route: trip)
+        guide.update(fix)
+        guidance = guide
+        if !replacingRoute { focusMap(.location) }
+        voice.begin(guide, announcement: replacingRoute ? "Rota recalculada." : "Navegação iniciada.")
     }
 }
 
@@ -1220,6 +1269,7 @@ private struct Satellite: UIViewRepresentable {
     let location: CLLocation
     private var origin: CLLocationCoordinate2D { location.coordinate }
     let place: MKMapItem?
+    let preview: TripRoute?
     let route: TripRoute?
     let guidance: Guidance?
     let focusRequest: MapFocusRequest
@@ -1250,6 +1300,9 @@ private struct Satellite: UIViewRepresentable {
         var onPick: ((CLLocationCoordinate2D, MKMapFeatureAnnotation?) -> Void)?
         var pin: MKPointAnnotation?
         var place: MKMapItem?
+        var preview: TripRoute?
+        var previewSize = CGSize.zero
+        var previewInset: CGFloat = 0
         var route: TripRoute?
         var following = false
         var isFirstUpdate = true
@@ -2203,6 +2256,28 @@ private struct Satellite: UIViewRepresentable {
         if let pin = state.pin, pin.title != (pinTitle ?? place?.name) {
             pin.title = pinTitle ?? place?.name
         }
+        if let preview {
+            let changed = state.preview !== preview
+            if changed {
+                state.preview = preview
+                state.following = false
+                state.stopNavigationCamera()
+                state.cancelAutomaticReturn()
+                state.replaceRouteLines(on: map, with: preview, fraction: 0)
+            }
+            if changed || state.previewSize != map.bounds.size || state.previewInset != bottomInset {
+                state.previewSize = map.bounds.size
+                state.previewInset = bottomInset
+                map.setVisibleMapRect(preview.polyline.boundingMapRect,
+                    edgePadding: UIEdgeInsets(top: 96, left: 40, bottom: bottomInset + 20, right: 40),
+                    animated: !reduceMotion)
+            }
+            return
+        }
+        if state.preview != nil {
+            state.preview = nil
+            state.replaceRouteLines(on: map, with: nil, fraction: 0)
+        }
         let endingNavigation = state.route != nil && route == nil
         let startingNavigation = state.route == nil && route != nil
         if endingNavigation {
@@ -2788,6 +2863,12 @@ final class TripRoute: Codable {
         var polyline: MKPolyline { TripRoute.line(points) }
     }
     let steps: [Step]
+    let distance: CLLocationDistance?
+    var previewDistance: CLLocationDistance {
+        distance ?? zip(geometry, geometry.dropFirst()).reduce(0) {
+            $0 + MKMapPoint($1.0.coordinate).distance(to: MKMapPoint($1.1.coordinate))
+        }
+    }
     let expectedTravelTime: TimeInterval
     let destination: Destination
     let created: Date
@@ -2797,6 +2878,7 @@ final class TripRoute: Codable {
     init(_ route: MKRoute, destination: Destination) {
         self.destination = destination
         created = Date()
+        distance = route.distance
         expectedTravelTime = route.expectedTravelTime
         geometry = Self.points(route.polyline)
         steps = route.steps.map { Step(instructions: $0.instructions, points: Self.points($0.polyline)) }

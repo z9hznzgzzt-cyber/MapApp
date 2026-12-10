@@ -1,6 +1,6 @@
 # Overlane 1.12
 
-Base de integracao para CarPlay. Versao 1.12.0, build 19 preparada. Pendente compilar, testar a busca no simulador e validar a camera em movimento no iPhone. CarPlay ainda nao implementado.
+Foco da 1.12: experiência durante a navegação. CarPlay previsto para a 1.2. Versao 1.12.0, build 19 preparada. Pendente compilar, testar a busca no simulador e validar a camera em movimento no iPhone. O botão Ir apresenta a prévia de rota antes de iniciar a viagem. Validar enquadramento, cancelamento e início no simulador.
 
 | Data | Agente | Commit | Feito | Proximo passo |
 |---|---|---|---|---|
