@@ -90,3 +90,11 @@ No WSM, gerar o projeto com XcodeGen a partir de `project.yml` e abrir `MapApp.x
 | --- | --- | --- | --- | --- |
 | 06/12/2026 | Antigravity | Build 15 (no código) | Aplicados ajustes de zoom (200–800 m), taxa proporcional, desaceleração sem trava de 4 s, antecipação dinâmica (500/2000/5000 m, cache de horizonte e entrega na esquina), correções do modo rotatória e `CURRENT_PROJECT_VERSION: "15"`. | Compilar build 15 (Actions, Codemagic ou Xcode) e testar em movimento no iPhone. |
 | 06/12/2026 | Antigravity | `dff6f44` | Adicionados `AGENTS.md`, `HANDOFF.md` e `.github/workflows/build-ios.yml` padronizado (`workflow_dispatch`, dupla cópia de perfil, validação de bundle ID `app.topaz5224.elephant1433` e SHA-256 no resumo). | Validar build 14 em movimento no iPhone e testar `build-ios.yml` na próxima build. |
+ 
+## Ajustes visuais de 11/12/2026
+
+| Data | Agente | Commit | Feito | Próximo passo |
+|---|---|---|---|---|
+| 11/12/2026 | Codex + Antigravity | Base `37b7b33` | Exclusão vermelha no histórico e em Futuras, cartões arredondados, campos de Saída e Chegada na prévia, padronização dos botões `X`/engrenagem e Iniciar/Programar viagem na prévia e limpeza de código. | Compilar build 19 no GitHub Actions e validar no iPhone. |
+
+Build 19 no projeto. Compilação e validação no iPhone desta revisão pendentes.

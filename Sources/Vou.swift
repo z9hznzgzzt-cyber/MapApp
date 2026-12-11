@@ -390,56 +390,88 @@ struct Explorer: View {
     private func previewPanel(_ trip: TripRoute) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Button {
+                previewActionButton(systemImage: "gearshape", accessibilityLabel: "Opções de rota") {
                     draftTolls = avoidTolls
                     draftHighways = avoidHighways
                     showRouteOptions = true
-                } label: {
-                    Image(systemName: "gearshape").frame(width: 44, height: 44)
-                        .mapGlass(Circle(), interactive: true)
                 }
-                .buttonStyle(.plain).accessibilityLabel("Opções de rota")
                 Spacer()
-                Button {
+                previewActionButton(systemImage: "xmark", accessibilityLabel: "Fechar prévia") {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
                         cancelRouteRequest()
                         preview = nil
                     }
                     focusMap(.place(visiblePOICoordinate ?? trip.destination.item.placemark.coordinate))
+                }
+            }
+            previewEndpoint("Saída", value: "Localização atual", icon: "location.fill")
+            previewEndpoint("Chegada", value: trip.destination.name,
+                            icon: trip.destination.details?.categoryIcon ?? "mappin")
+            if !message.isEmpty { Text(message).font(.caption) }
+            HStack(spacing: 10) {
+                Button {
+                    preview = nil
+                    activate(trip, replacingRoute: false)
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 38, height: 38)
-                        .mapGlass(Circle(), interactive: true)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    Text("Iniciar viagem")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(12)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Fechar prévia")
+                .foregroundStyle(.black)
+                .modifier(PreviewStartGlass())
+
+                Button {
+                    showTripSchedule = true
+                } label: {
+                    Text("Programar viagem")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(12)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white)
+                .modifier(PreviewStartGlass(color: .blue))
             }
-            Label("Saída · Localização atual", systemImage: "location")
-            Divider()
-            HStack {
-                Label("Chegada", systemImage: "mappin")
-                Text(trip.destination.name).fontWeight(.semibold)
-            }
-            if !message.isEmpty { Text(message).font(.caption) }
-            HStack {
-            Button {
-                preview = nil
-                activate(trip, replacingRoute: false)
-            } label: {
-                Text("Iniciar viagem").font(.headline).frame(maxWidth: .infinity).padding(12)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.black)
-            .modifier(PreviewStartGlass())
-            Button("Programar viagem") { showTripSchedule = true }
-                .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
-                .foregroundStyle(.white).modifier(PreviewStartGlass(color: .blue))
-            }.disabled(busy)
+            .disabled(busy)
         }
-        .padding().mapGlass(RoundedRectangle(cornerRadius: 26)).padding(.horizontal, 12)
+        .padding()
+        .mapGlass(RoundedRectangle(cornerRadius: 26))
+        .padding(.horizontal, 12)
+    }
+
+    private func previewActionButton(systemImage: String, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .mapGlass(Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private func previewEndpoint(_ title: LocalizedStringKey, value: String, icon: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.headline)
+                .frame(width: 32)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                Text(value).font(.body.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     private var routeOptions: some View {
@@ -1350,11 +1382,15 @@ private enum NavigationMarkerFraming {
 private struct PreviewStartGlass: ViewModifier {
     var color: Color = .yellow
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             content.glassEffect(.regular.tint(color).interactive(), in: Capsule())
         } else {
             content.background(color, in: Capsule())
         }
+        #else
+        content.background(color, in: Capsule())
+        #endif
     }
 }
 
@@ -1606,16 +1642,6 @@ private struct Satellite: UIViewRepresentable {
             if fraction >= 1 {
                 reportHeading(map.camera.heading)
                 stopNavigationCamera()
-            }
-        }
-
-        func updatePerspectiveFraming(on map: MKMapView) {
-            navigationFramingOffset = nil
-            if following, route != nil, let pose = navigationPose {
-                stopNavigationCamera()
-                let pitch = showsPerspective ? Satellite.navigationPitch : 0
-                showNavigationPose(NavigationPose(point: pose.point, heading: pose.heading,
-                                                  distance: pose.distance, pitch: pitch), on: map)
             }
         }
 
@@ -2371,11 +2397,10 @@ private struct Satellite: UIViewRepresentable {
                 state.following = false
                 state.stopNavigationCamera()
                 state.cancelAutomaticReturn()
-
             }
             state.previewRoutes.choose = choosePreview
             let rect = state.previewRoutes.update(alternatives, selection: preview, map: map, bottom: bottomInset)
-            if changed || state.previewSize != map.bounds.size || state.previewInset != bottomInset {
+            if !rect.isNull, changed || state.previewSize != map.bounds.size || state.previewInset != bottomInset {
                 state.previewSize = map.bounds.size
                 state.previewInset = bottomInset
                 map.setVisibleMapRect(rect,

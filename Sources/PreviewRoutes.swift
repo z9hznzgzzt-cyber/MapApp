@@ -7,6 +7,7 @@ final class PreviewRoutes {
     private var badges: [UIButton] = []
     private var selected: TripRoute?
     private var inset: CGFloat = 0
+    private let distanceFormatter = MKDistanceFormatter()
     var choose: ((TripRoute) -> Void)?
 
     func clear(_ map: MKMapView) {
@@ -28,7 +29,7 @@ final class PreviewRoutes {
                 var style = UIButton.Configuration.filled()
                 style.cornerStyle = .capsule
                 style.baseBackgroundColor = .secondarySystemBackground
-                style.title = "\(max(1, Int((trip.expectedTravelTime / 60).rounded()))) min · \(MKDistanceFormatter().string(fromDistance: trip.previewDistance))"
+                style.title = "\(max(1, Int((trip.expectedTravelTime / 60).rounded()))) min · \(distanceFormatter.string(fromDistance: trip.previewDistance))"
                 button.configuration = style
                 button.addAction(UIAction { [weak self] _ in self?.choose?(trip) }, for: .touchUpInside)
                 map.addSubview(button)
@@ -69,7 +70,8 @@ final class PreviewRoutes {
         for i in lines.indices {
             let line = lines[i]
             guard line.pointCount > 0 else { continue }
-            let fraction = [0.5, 0.32, 0.68][i]
+            let fractions = [0.5, 0.32, 0.68]
+            let fraction = fractions[i % fractions.count]
             let anchor = map.convert(line.points()[Int(Double(line.pointCount - 1) * fraction)].coordinate, toPointTo: map)
             let width = min(area.width, badges[i].sizeThatFits(area.size).width + 2)
             let x = min(max(area.minX, anchor.x - width / 2), area.maxX - width)

@@ -15,18 +15,18 @@ struct PlannedTrip: Identifiable, Codable {
 final class TripPlanner: ObservableObject {
     @Published private(set) var trips: [PlannedTrip]
     @Published var notice: String?
-    private let key = "plannedTrips.v1"
+    private static let storageKey = "plannedTrips.v1"
     private let center = UNUserNotificationCenter.current()
 
     init() {
-        let data = UserDefaults.standard.data(forKey: "plannedTrips.v1") ?? Data()
+        let data = UserDefaults.standard.data(forKey: Self.storageKey) ?? Data()
         trips = ((try? JSONDecoder().decode([PlannedTrip].self, from: data)) ?? [])
             .filter { $0.departure > Date() }
     }
 
     private func persist(_ values: [PlannedTrip]) -> Bool {
         do {
-            UserDefaults.standard.set(try JSONEncoder().encode(values), forKey: key)
+            UserDefaults.standard.set(try JSONEncoder().encode(values), forKey: Self.storageKey)
             trips = values
             return true
         } catch {

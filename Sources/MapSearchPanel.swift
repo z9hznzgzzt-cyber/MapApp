@@ -439,15 +439,13 @@ struct MapSearchPanel: View {
                             Text(plan.byArrival ? "Programado para chegar às \(time)" : "Programado para sair às \(time)").font(.caption)
                         }
                     }
-                    .listRowBackground(rowBackground)
-                    .swipeActions {
-                        Button(role: .destructive) { deletePlanned(plan) } label: {
-                            Label(SearchCopy.text("Apagar"), systemImage: "trash")
-                        }
-                    }
+                    .modifier(HistoryCard(fill: rowBackground) { deletePlanned(plan) })
                 }
             } header: {
-                VStack(alignment: .leading) { recentHeading; sectionTitle("Futuras") }
+                VStack(alignment: .leading, spacing: compactForKeyboard ? 4 : 8) {
+                    recentHeading
+                    sectionTitle("Futuras")
+                }
             }
         }
         if recent.isEmpty && future.isEmpty {
@@ -537,15 +535,30 @@ struct MapSearchPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: compactForKeyboard ? 0 : 4, leading: 16,
-                                 bottom: compactForKeyboard ? 0 : 4, trailing: 16))
         .accessibilityIdentifier("recent-destination")
-        .swipeActions(edge: .trailing) {
-            Button(role: .destructive) { onDelete(entry) } label: {
-                Label(SearchCopy.text("Apagar"), systemImage: "trash")
+        .modifier(HistoryCard(fill: rowBackground) { onDelete(entry) })
+    }
+}
+
+private struct HistoryCard: ViewModifier {
+    let fill: Color
+    let delete: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .background(fill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .swipeActions(edge: .trailing) {
+                Button(role: .destructive, action: delete) {
+                    Label(SearchCopy.text("Apagar"), systemImage: "trash.fill")
+                }
+                .tint(.red)
             }
-        }
-        .listRowBackground(rowBackground)
     }
 }
 
